@@ -9,6 +9,8 @@ from starlette.middleware.base import BaseHTTPMiddleware
 import logging
 import os
 import re
+import time
+import uuid
 from dotenv import load_dotenv
 
 from app.database import init_db, SessionLocal  # noqa: F401
@@ -82,7 +84,33 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
+class RequestMetricsMiddleware(BaseHTTPMiddleware):
+    """Attach request IDs and processing time headers, and log request metrics."""
+    async def dispatch(self, request: Request, call_next):
+        incoming_id = (request.headers.get("x-request-id") or "").strip()
+        request_id = incoming_id or str(uuid.uuid4())
+        request.state.request_id = request_id
+        start = time.perf_counter()
+        response = await call_next(request)
+        duration_ms = round((time.perf_counter() - start) * 1000, 2)
+        response.headers["X-Request-ID"] = request_id
+        response.headers["X-Process-Time"] = f"{duration_ms:.2f}"
+        safe_path = _mask_references_in_text(request.url.path)
+        logger.info(
+            "request_complete",
+            extra={
+                "request_id": request_id,
+                "method": request.method,
+                "path": safe_path,
+                "status": response.status_code,
+                "process_time_ms": duration_ms,
+            },
+        )
+        return response
+
+
 app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(RequestMetricsMiddleware)
 
 app.add_middleware(
     CORSMiddleware,

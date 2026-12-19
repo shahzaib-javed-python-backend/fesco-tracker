@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -30,6 +31,42 @@ STATIC_DIR = BASE_DIR / "static"
 VALID_DISCOS = frozenset(SUPPORTED_DISCOS)
 
 limiter = Limiter(key_func=get_remote_address)
+
+_cache_metrics_lock = threading.Lock()
+cache_metrics = {"hits": 0, "misses": 0}
+
+
+def record_cache_hit() -> None:
+    with _cache_metrics_lock:
+        _cache_metrics_counter("hits")
+
+
+def record_cache_miss() -> None:
+    with _cache_metrics_lock:
+        _cache_metrics_counter("misses")
+
+
+def _cache_metrics_counter(key: str) -> None:
+    cache_metrics[key] += 1
+
+
+def get_cache_metrics() -> dict:
+    with _cache_metrics_lock:
+        hits = cache_metrics["hits"]
+        misses = cache_metrics["misses"]
+    total = hits + misses
+    return {
+        "hits": hits,
+        "misses": misses,
+        "total": total,
+        "hit_rate": round(hits / total, 4) if total else 0.0,
+    }
+
+
+def reset_cache_metrics() -> None:
+    with _cache_metrics_lock:
+        cache_metrics["hits"] = 0
+        cache_metrics["misses"] = 0
 
 
 def require_public_history() -> None:
@@ -178,6 +215,7 @@ def get_bill_data(
             if cached_bill and (
                 settings.demo_mode or not cached_bill.get("is_demo", False)
             ):
+                record_cache_hit()
                 logger.info(
                     "bill_cache_hit",
                     extra={
@@ -195,6 +233,7 @@ def get_bill_data(
                         raise
                 return cached_bill
 
+    record_cache_miss()
     logger.info(
         "bill_cache_miss",
         extra={"ref": mask_reference(ref_no), "disco": disco, "status": "miss"},

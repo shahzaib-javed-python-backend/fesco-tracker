@@ -2,7 +2,10 @@ import logging
 import time
 from copy import deepcopy
 
+from sqlalchemy.orm import Session
+
 from app.config import mask_reference, settings
+from app.models.search import SearchHistory
 from app.services.fesco_client import (
     PitcClientError,
     PitcParseError,
@@ -12,6 +15,45 @@ from app.services.fesco_client import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def get_search_history_page(
+    db: Session,
+    *,
+    limit: int = 20,
+    before_id: int | None = None,
+) -> dict:
+    """Return a cursor-paginated page of search history (newest id first)."""
+    page_limit = min(max(1, int(limit)), 100)
+    query = db.query(
+        SearchHistory.id,
+        SearchHistory.reference_no,
+        SearchHistory.disco,
+        SearchHistory.consumer_name,
+        SearchHistory.units,
+        SearchHistory.grand_total,
+        SearchHistory.searched_at,
+    )
+    if before_id is not None:
+        query = query.filter(SearchHistory.id < before_id)
+
+    rows = query.order_by(SearchHistory.id.desc()).limit(page_limit + 1).all()
+    has_more = len(rows) > page_limit
+    page_rows = rows[:page_limit]
+    items = [
+        {
+            "id": row.id,
+            "reference_no": row.reference_no,
+            "disco": row.disco,
+            "consumer_name": row.consumer_name,
+            "units": row.units,
+            "grand_total": row.grand_total,
+            "searched_at": row.searched_at.isoformat() if row.searched_at else None,
+        }
+        for row in page_rows
+    ]
+    next_cursor = page_rows[-1].id if has_more and page_rows else None
+    return {"items": items, "next_cursor": next_cursor}
 
 
 # ============================================================

@@ -1,4 +1,5 @@
 import logging
+import random
 import re
 import threading
 import time
@@ -19,6 +20,10 @@ logger = logging.getLogger(__name__)
 
 CAPTCHA_MAX_ATTEMPTS = 3
 FETCH_BUDGET_MULTIPLIER = 2.0
+TRANSIENT_RETRY_ATTEMPTS = 3
+BACKOFF_BASE_SECONDS = 0.5
+BACKOFF_MAX_SECONDS = 4.0
+BACKOFF_JITTER_SECONDS = 0.35
 CAPTCHA_IMAGE_HEADERS = {
     "Accept": "image/avif,image/webp,image/apng,image/png,image/*,*/*;q=0.8",
 }
@@ -98,6 +103,12 @@ class PitcParseError(PitcClientError):
 
 def _normalize_reference(ref_no: str | None) -> str:
     return re.sub(r"\D", "", str(ref_no or ""))
+
+
+def _backoff_delay(attempt: int) -> float:
+    """Exponential backoff with random jitter for transient network errors."""
+    base = min(BACKOFF_MAX_SECONDS, BACKOFF_BASE_SECONDS * (2 ** max(0, attempt - 1)))
+    return base + random.uniform(0, BACKOFF_JITTER_SECONDS)
 
 
 def _extract_hidden_fields(soup: BeautifulSoup) -> dict:
@@ -281,15 +292,40 @@ def fetch_bill_html(ref_no: str, disco: str = "fesco") -> str:
     session.verify = True
     session.max_redirects = 10
 
+    def request_with_retry(method: str, url: str, **kwargs):
+        """Retry transient network/timeout errors with exponential backoff + jitter."""
+        for attempt in range(1, TRANSIENT_RETRY_ATTEMPTS + 1):
+            try:
+                return session.request(
+                    method, url, timeout=request_timeout(), **kwargs
+                )
+            except (requests.Timeout, requests.ConnectionError) as e:
+                if attempt >= TRANSIENT_RETRY_ATTEMPTS or remaining_budget() <= 0:
+                    raise
+                delay = min(_backoff_delay(attempt), max(0.0, remaining_budget()))
+                logger.warning(
+                    "pitc_retry_backoff",
+                    extra={
+                        "disco": normalized_disco,
+                        "ref": masked_ref,
+                        "status": "retrying",
+                        "attempt": attempt,
+                        "delay_ms": round(delay * 1000, 1),
+                        "error": type(e).__name__,
+                    },
+                )
+                time.sleep(delay)
+        raise PitcUnreachableError("PITC request failed after retries")
+
     try:
-        # 1) Direct GET endpoint (best effort; kuch DISCOs par 404/redirect ho sakta hai)
+        # 1) Direct GET endpoint (best effort; some DISCOs may return 404/redirect)
         direct = None
         try:
-            direct = session.get(
+            direct = request_with_retry(
+                "GET",
                 general_url,
                 params={"refno": normalized_ref},
                 headers={"Referer": home_url},
-                timeout=request_timeout(),
                 allow_redirects=True,
                 verify=True,
             )
@@ -326,9 +362,9 @@ def fetch_bill_html(ref_no: str, disco: str = "fesco") -> str:
             for attempt in range(1, CAPTCHA_MAX_ATTEMPTS + 1):
                 if remaining_budget() <= 0:
                     raise PitcUnreachableError("PITC request budget exceeded")
-                home_response = session.get(
+                home_response = request_with_retry(
+                    "GET",
                     home_url,
-                    timeout=request_timeout(),
                     allow_redirects=True,
                     verify=True,
                 )
@@ -364,7 +400,8 @@ def fetch_bill_html(ref_no: str, disco: str = "fesco") -> str:
                 else:
                     form_data.pop("captchaInput", None)
 
-                bill_response = session.post(
+                bill_response = request_with_retry(
+                    "POST",
                     submit_url,
                     data=form_data,
                     headers={
@@ -372,7 +409,6 @@ def fetch_bill_html(ref_no: str, disco: str = "fesco") -> str:
                         "Origin": "https://bill.pitc.com.pk",
                         "Content-Type": "application/x-www-form-urlencoded",
                     },
-                    timeout=request_timeout(),
                     allow_redirects=True,
                     verify=True,
                 )

@@ -1,5 +1,6 @@
 import logging
 import os
+import uuid
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 
@@ -637,3 +638,82 @@ def test_global_exception_handler_masks_reference_and_hides_traceback(caplog):
     assert "Traceback" not in response.text
     assert "1234****34" in caplog.text
     assert ref_no not in caplog.text
+
+
+def test_search_history_cursor_pagination(monkeypatch):
+    monkeypatch.setattr(settings, "public_history_enabled", True)
+    db = database.SessionLocal()
+    try:
+        for index in range(3):
+            db.add(
+                SearchHistory(
+                    reference_no=f"1234567890123{index}",
+                    disco="fesco",
+                    units=100 + index,
+                    grand_total=1000 + index,
+                    searched_at=datetime(2025, 8, 1 + index),
+                )
+            )
+        db.commit()
+    finally:
+        db.close()
+
+    client = TestClient(app)
+    first = client.get("/db/search-history?limit=2")
+    assert first.status_code == 200
+    payload = first.json()
+    assert len(payload["items"]) == 2
+    assert payload["next_cursor"] == payload["items"][-1]["id"]
+    assert {
+        "id",
+        "reference_no",
+        "disco",
+        "consumer_name",
+        "units",
+        "grand_total",
+        "searched_at",
+    } == set(payload["items"][0])
+
+    second = client.get(
+        f"/db/search-history?limit=2&before_id={payload['next_cursor']}"
+    )
+    assert second.status_code == 200
+    second_payload = second.json()
+    assert len(second_payload["items"]) == 1
+    assert second_payload["next_cursor"] is None
+
+
+def test_request_id_and_process_time_headers():
+    client = TestClient(app)
+
+    reused = client.get("/health", headers={"X-Request-ID": "req-abc-123"})
+    assert reused.status_code == 200
+    assert reused.headers["X-Request-ID"] == "req-abc-123"
+    assert float(reused.headers["X-Process-Time"]) >= 0
+
+    generated = client.get("/health")
+    assert generated.status_code == 200
+    uuid.UUID(generated.headers["X-Request-ID"])
+    assert float(generated.headers["X-Process-Time"]) >= 0
+
+
+def test_health_exposes_cache_metrics(monkeypatch):
+    from app.dependencies import get_cache_metrics, reset_cache_metrics
+
+    reset_cache_metrics()
+    monkeypatch.setattr(settings, "demo_mode", True)
+    client = TestClient(app)
+    reference_no = "12345678901234"
+
+    assert client.get(f"/bill/{reference_no}?disco=fesco").status_code == 200
+    assert client.get(f"/bill/{reference_no}?disco=fesco").status_code == 200
+
+    metrics = get_cache_metrics()
+    assert metrics["hits"] >= 1
+    assert metrics["misses"] >= 1
+
+    health = client.get("/health").json()
+    assert health["cache"]["hits"] == metrics["hits"]
+    assert health["cache"]["misses"] == metrics["misses"]
+    assert health["cache_hits"] == metrics["hits"]
+    assert health["cache_misses"] == metrics["misses"]

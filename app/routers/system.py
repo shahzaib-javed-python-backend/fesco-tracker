@@ -1,12 +1,16 @@
+from typing import Optional
+
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, Response
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.data import get_search_history_page
 from app.database import get_db
 from app.dependencies import (
     STATIC_DIR,
+    get_cache_metrics,
     limiter,
     require_public_history,
 )
@@ -42,11 +46,15 @@ def root():
 
 @router.get("/health")
 async def health_check():
+    metrics = get_cache_metrics()
     return {
         "status": "ok",
         "service": settings.app_name,
         "version": settings.app_version,
         "demo_mode": settings.demo_mode,
+        "cache": metrics,
+        "cache_hits": metrics["hits"],
+        "cache_misses": metrics["misses"],
     }
 
 
@@ -81,31 +89,14 @@ async def sitemap():
 
 @router.get("/db/search-history")
 @limiter.limit("30/minute")
-async def get_search_history(request: Request, db: Session = Depends(get_db), limit: int = 20):
+async def get_search_history(
+    request: Request,
+    db: Session = Depends(get_db),
+    limit: int = 20,
+    before_id: Optional[int] = None,
+):
     require_public_history()
-    limit = min(max(1, limit), 100)
-    rows = db.query(
-        SearchHistory.id,
-        SearchHistory.reference_no,
-        SearchHistory.disco,
-        SearchHistory.consumer_name,
-        SearchHistory.units,
-        SearchHistory.grand_total,
-        SearchHistory.searched_at,
-    ).order_by(SearchHistory.searched_at.desc()).limit(limit).all()
-
-    return [
-        {
-            "id": row.id,
-            "reference_no": row.reference_no,
-            "disco": row.disco,
-            "consumer_name": row.consumer_name,
-            "units": row.units,
-            "grand_total": row.grand_total,
-            "searched_at": row.searched_at.isoformat() if row.searched_at else None,
-        }
-        for row in rows
-    ]
+    return get_search_history_page(db, limit=limit, before_id=before_id)
 
 
 @router.get("/db/popular-searches")
