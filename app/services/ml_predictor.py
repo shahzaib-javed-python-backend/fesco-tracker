@@ -68,7 +68,7 @@ def _train_models(df: pd.DataFrame) -> dict:
     y = df["units"].values
 
     if len(X) < 3:
-        return {"error": "Training ke liye kaafi data nahi (min 3 months)"}
+        return {"error": "Not enough data for training (min 3 months)"}
 
     models = {
         "linear": LinearRegression(),
@@ -110,7 +110,7 @@ def _train_models(df: pd.DataFrame) -> dict:
             results[name] = {"error": str(e)}
 
     if best_model is None:
-        return {"error": "Model training fail ho gayi"}
+        return {"error": "Model training failed"}
 
     return {
         "models": results,
@@ -243,7 +243,7 @@ def predict_with_ml(
     R² and MAE are in-sample (training data) metrics.
     """
     if not history or len(history) < 6:
-        return {"error": "ML prediction ke liye kam se kam 6 months chahiye"}
+        return {"error": "ML prediction needs at least 6 months of data"}
 
     try:
         # Features prepare karo

@@ -118,7 +118,7 @@ def get_bill_by_reference(ref_no: str, disco: str = "fesco") -> dict | None:
         if settings.debug:
             print(f"[DATA] ⚠️ Live parse fail — debug mock data use kar rahe hain")
             return MOCK_BILLS.get(ref_no)
-        raise PitcParseError("PITC bill page parse nahi ho saka")
+        raise PitcParseError("Could not parse the PITC bill page")
 
     if settings.debug:
         print(f"[DATA] ⚠️ Live fetch fail — debug mock data use kar rahe hain")

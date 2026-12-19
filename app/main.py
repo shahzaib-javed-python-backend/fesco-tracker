@@ -66,7 +66,7 @@ validate_production_settings(DEBUG, ALLOWED_ORIGINS, settings.secret_key)
 # ============================================================
 app = FastAPI(
     title="FESCO Bill Tracker",
-    description="FESCO bill check karo aur unit alerts pao",
+    description="Check your FESCO bill and get unit alerts",
     version="0.1.0",
     docs_url="/docs",
     redoc_url="/redoc",
@@ -191,15 +191,15 @@ def get_bill_data(db: Session, ref_no: str, disco: str) -> dict:
     try:
         bill = get_bill_by_reference(ref_no, disco=disco)
     except PitcUnreachableError:
-        raise HTTPException(status_code=503, detail="PITC server se connection nahi ho raha")
+        raise HTTPException(status_code=503, detail="Unable to connect to the PITC server")
     except PitcCaptchaError:
-        raise HTTPException(status_code=503, detail="PITC CAPTCHA maang raha hai — live bill abhi fetch nahi ho sakta")
+        raise HTTPException(status_code=503, detail="PITC requires a CAPTCHA — live bill cannot be fetched right now")
     except PitcParseError:
-        raise HTTPException(status_code=502, detail="PITC bill page parse nahi ho saka")
+        raise HTTPException(status_code=502, detail="Could not parse the PITC bill page")
     except InvalidReferenceError:
-        raise HTTPException(status_code=404, detail="Reference number nahi mila")
+        raise HTTPException(status_code=404, detail="Reference number not found")
     if not bill:
-        raise HTTPException(status_code=404, detail="Reference number nahi mila")
+        raise HTTPException(status_code=404, detail="Reference number not found")
 
     if cached:
         cached.bill_data = json.dumps(bill, default=str)
@@ -461,7 +461,7 @@ def get_comparison(request: Request, ref_no: str, disco: str = "fesco", db: Sess
         bill["bill_month"],
     )
     if not comparison:
-        raise HTTPException(status_code=400, detail="Comparison ke liye kaafi data nahi hai")
+        raise HTTPException(status_code=400, detail="Not enough data for comparison")
 
     return comparison
 
@@ -474,7 +474,7 @@ def get_savings(request: Request, ref_no: str, disco: str = "fesco", db: Session
 
     savings = calculate_slab_savings(bill["current_units"])
     if not savings:
-        raise HTTPException(status_code=400, detail="Savings calculate nahi ho saki")
+        raise HTTPException(status_code=400, detail="Could not calculate savings")
 
     return {
         "reference_no": bill["reference_no"],

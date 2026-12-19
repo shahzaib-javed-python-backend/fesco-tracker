@@ -259,7 +259,7 @@ def test_analytics_rejects_malformed_history(monkeypatch):
     response = client.get("/analytics/12345678901233?disco=fesco")
 
     assert response.status_code == 400
-    assert "valid number" in response.json()["detail"]
+    assert "invalid units number" in response.json()["detail"]
 
 
 def test_download_pdf_returns_valid_pdf(monkeypatch):

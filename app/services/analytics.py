@@ -15,23 +15,23 @@ def _validate_history(history: list) -> str | None:
     """Return an error message when a history record is malformed."""
     for index, entry in enumerate(history, start=1):
         if not isinstance(entry, dict):
-            return f"History record {index} valid object nahi hai"
+            return f"History record {index} is not a valid object"
 
         month = entry.get("month")
         if not isinstance(month, str):
-            return f"History record {index} mein valid month nahi hai"
+            return f"History record {index} has no valid month"
 
         month_part = month[:3].lower()
         year_part = month[3:]
         if month_part not in _MONTH_NAMES or len(year_part) != 2 or not year_part.isdigit():
-            return f"History record {index} ka month format valid nahi hai"
+            return f"History record {index} has an invalid month format"
 
         for field in ("units", "bill"):
             value = entry.get(field)
             if isinstance(value, bool) or not isinstance(value, numbers.Real):
-                return f"History record {index} mein {field} valid number nahi hai"
+                return f"History record {index} has an invalid {field} number"
             if not math.isfinite(float(value)) or value < 0:
-                return f"History record {index} mein {field} valid number nahi hai"
+                return f"History record {index} has an invalid {field} number"
 
     return None
 
@@ -47,7 +47,7 @@ def analyze_bill_history(history: list) -> dict:
         Analysis results as dict.
     """
     if not isinstance(history, list) or len(history) < 3:
-        return {"error": "Analysis ke liye kaafi data nahi hai (min 3 months)"}
+        return {"error": "Not enough data for analysis (min 3 months)"}
 
     validation_error = _validate_history(history)
     if validation_error:
@@ -71,7 +71,7 @@ def analyze_bill_history(history: list) -> dict:
     df = df.dropna(subset=["date"]).sort_values("date").reset_index(drop=True)
 
     if len(df) < 3:
-        return {"error": "Valid dates nahi mile"}
+        return {"error": "No valid dates found"}
 
     # ============================================================
     # 1. BASIC STATS
@@ -94,13 +94,13 @@ def analyze_bill_history(history: list) -> dict:
 
     if slope > 5:
         trend = "increasing"
-        trend_msg = f"Aapki consumption badh rahi hai (~{abs(slope):.1f} units/month)"
+        trend_msg = f"Your consumption is increasing (~{abs(slope):.1f} units/month)"
     elif slope < -5:
         trend = "decreasing"
-        trend_msg = f"Aapki consumption kam ho rahi hai (~{abs(slope):.1f} units/month)"
+        trend_msg = f"Your consumption is decreasing (~{abs(slope):.1f} units/month)"
     else:
         trend = "stable"
-        trend_msg = "Aapki consumption stable hai"
+        trend_msg = "Your consumption is stable"
 
     # ============================================================
     # 3. MOVING AVERAGES

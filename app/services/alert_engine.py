@@ -4,25 +4,25 @@ def check_unit_alert(units: int) -> dict:
     if units <= 190:
         return {
             "status": "safe",
-            "message": f"Safe zone. Aap ne {units} units use kiye.",
+            "message": f"Safe zone. You have used {units} units.",
             "color": "green",
         }
     elif 191 <= units <= 200:
         return {
             "status": "warning",
-            "message": f"Warning! {units} units - 200 ke qareeb.",
+            "message": f"Warning! {units} units - close to 200.",
             "color": "orange",
         }
     elif 201 <= units <= 300:
         return {
             "status": "danger",
-            "message": f"Alert! {units} units - 200 cross ho gaye.",
+            "message": f"Alert! {units} units - crossed 200.",
             "color": "red",
         }
     else:
         return {
             "status": "critical",
-            "message": f"Critical! {units} units - 300+ cross, bill bohot zyada!",
+            "message": f"Critical! {units} units - crossed 300, bill is very high!",
             "color": "darkred",
         }
 
@@ -73,7 +73,7 @@ def predict_monthly_units(current_units: int, reading_date: date) -> dict:
             "days_passed": 0,
             "daily_average": 0,
             "predicted_units": current_units,
-            "message": "Reading date abhi aayi nahi.",
+            "message": "Reading date has not arrived yet.",
         }
 
     daily_avg = current_units / days_passed
@@ -103,7 +103,7 @@ def smart_alert(current_units: int, predicted_units: float) -> dict:
     if predicted_units > 200:
         return {
             "status": "early_warning",
-            "message": f"Early Warning! Abhi {current_units} units hain, lekin is raftar se {int(predicted_units)} tak ja sakte hain.",
+            "message": f"Early Warning! You have used {current_units} units so far, but at this pace you may reach {int(predicted_units)} units.",
             "color": "orange",
         }
 
@@ -150,15 +150,15 @@ def compare_with_last_year(history: list, current_units: int, current_month: str
 
     if change_pct > 5:
         direction = "up"
-        message = f"⚠️ Aapki is month ({current_month}) ki consumption, pichle saal ({last_year_entry['month']}) se {abs(change_pct):.1f}% zyada hai."
+        message = f"⚠️ Your consumption for {current_month} is {abs(change_pct):.1f}% higher than last year ({last_year_entry['month']})."
         color = "orange"
     elif change_pct < -5:
         direction = "down"
-        message = f"✅ Shabash! Aapki is month ({current_month}) ki consumption, pichle saal ({last_year_entry['month']}) se {abs(change_pct):.1f}% kam hai."
+        message = f"✅ Great job! Your consumption for {current_month} is {abs(change_pct):.1f}% lower than last year ({last_year_entry['month']})."
         color = "green"
     else:
         direction = "same"
-        message = f"ℹ️ Aapki consumption pichle saal ({last_year_entry['month']}) ke qareeb hai."
+        message = f"ℹ️ Your consumption is close to last year ({last_year_entry['month']})."
         color = "blue"
 
     return {
@@ -197,7 +197,7 @@ def calculate_slab_savings(current_units: int) -> dict:
         return {
             "type": "none",
             "current_slab": "No usage",
-            "message": "Units 0 hain. Slab savings ka koi hint nahi.",
+            "message": "Units are 0. No slab savings hint.",
             "color": "green",
         }
 
@@ -218,7 +218,7 @@ def calculate_slab_savings(current_units: int) -> dict:
         return {
             "type": "max",
             "current_slab": current_slab["name"],
-            "message": f"⚠️ Aap highest slab ({current_slab['name']}) mein hain. Har extra unit pe Rs {current_slab['rate']} lag rahe hain. Units kam karein to bohot bachat ho sakti hai.",
+            "message": f"⚠️ You are in the highest slab ({current_slab['name']}). Every extra unit costs Rs {current_slab['rate']}. Using fewer units can save you a lot.",
             "color": "orange",
         }
 
@@ -243,7 +243,7 @@ def calculate_slab_savings(current_units: int) -> dict:
             "current_slab": current_slab["name"],
             "threshold": threshold,
             "units_to_go": units_to_go,
-            "message": f"⚠️ Aap {_units_label(threshold)} se sirf {_units_label(units_to_go)} door hain! Agar {_units_label(units_to_go)} zyada use kiye to aap {next_slab['name']} mein chale jayenge — har extra unit Rs {rate_diff:.0f} zyada mehnga hoga. {_units_label(units_to_go)} kam karein to ~Rs {int(potential_extra_cost)} bachayein.",
+            "message": f"⚠️ You are only {_units_label(units_to_go)} away from {_units_label(threshold)}! If you use {_units_label(units_to_go)} more, you will move to {next_slab['name']} — each extra unit will cost Rs {rate_diff:.0f} more. Use {_units_label(units_to_go)} fewer to save about Rs {int(potential_extra_cost)}.",
             "savings_rs": int(potential_extra_cost),
             "color": "orange",
         }
@@ -261,14 +261,14 @@ def calculate_slab_savings(current_units: int) -> dict:
                 "current_slab": current_slab["name"],
                 "threshold": prev_slab["max"],
                 "units_over": units_over,
-                "message": f"Aap {current_slab['name']} mein hain, {_units_label(prev_slab['max'])} se {_units_label(units_over)} upar. Ye units har ek Rs {prev_rate_diff:.0f} zyada mehngay hain; kam karein to ~Rs {int(extra_cost)} bachat ho sakti hai.",
+                "message": f"You are in {current_slab['name']}, {_units_label(units_over)} above {_units_label(prev_slab['max'])}. Each of these units costs Rs {prev_rate_diff:.0f} more; using fewer units can save about Rs {int(extra_cost)}.",
                 "savings_rs": int(extra_cost),
                 "color": "orange",
             }
 
-    message = f"Aap {current_slab['name']} mein hain. {next_slab['name']} {_units_label(threshold + 1)} se shuru hota hai."
+    message = f"You are in {current_slab['name']}. {next_slab['name']} starts from {_units_label(threshold + 1)}."
     if units_to_go > 0:
-        message += f" Agle slab tak {_units_label(units_to_go)} baaki hain."
+        message += f" {_units_label(units_to_go)} left until the next slab."
 
     return {
         "type": "info",
