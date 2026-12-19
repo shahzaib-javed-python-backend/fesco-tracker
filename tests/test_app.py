@@ -32,7 +32,12 @@ from app.data import MOCK_BILLS
 from app.main import STATIC_DIR, app, root, validate_inputs
 from app.models.search import CachedBill, SearchHistory
 from app.schemas import BillRequest, EmailAlertRequest
-from app.services.alert_engine import calculate_slab_savings, get_units_stats
+from app.services.alert_engine import (
+    advise_multi_meter,
+    calculate_slab_savings,
+    get_units_stats,
+)
+from app.services.analytics import analyze_bill_history
 
 
 @pytest.fixture(autouse=True)
@@ -560,6 +565,51 @@ def test_parse_bill_html_never_raises_on_bad_input():
     assert parse_bill_html("<html><body><div>broken") is None
 
 
+def test_parse_bill_html_extracts_arrears_and_payment_status():
+    from app.services.fesco_client import parse_bill_html
+
+    unpaid_html = """
+    <html><body>
+      <div class="label-row"><span class="en-lbl">REFERENCE NO</span></div>
+      <div class="val-space">19 13133 1109061</div>
+      <table>
+        <tr><td>PAYABLE WITHIN DUE DATE</td><td>24435</td></tr>
+        <tr><td>CURRENT BILL</td><td>12515</td></tr>
+      </table>
+      <div class="history-row">
+        <div class="history-cell">Aug25</div><div class="history-cell">Paid</div>
+        <div class="history-cell">288</div><div class="history-cell">11590</div>
+        <div class="history-cell">11590</div>
+      </div>
+      <div class="history-row">
+        <div class="history-cell">Sep25</div><div class="history-cell">Unpaid</div>
+        <div class="history-cell">225</div><div class="history-cell">21303</div>
+        <div class="history-cell">0</div>
+      </div>
+    </body></html>
+    """
+    bill = parse_bill_html(unpaid_html)
+    assert bill is not None
+    assert bill["payment_status"] == "UNPAID"
+    assert bill["arrears"] == 11920
+
+    paid_html = """
+    <html><body>
+      <div class="label-row"><span class="en-lbl">REFERENCE NO</span></div>
+      <div class="val-space">19 13133 1109061</div>
+      <table>
+        <tr><td>PAYABLE WITHIN DUE DATE</td><td>10000</td></tr>
+        <tr><td>CURRENT BILL</td><td>12515</td></tr>
+        <tr><td>BILL STATUS</td><td>PAID</td></tr>
+      </table>
+    </body></html>
+    """
+    paid = parse_bill_html(paid_html)
+    assert paid is not None
+    assert paid["payment_status"] == "PAID"
+    assert paid["arrears"] == 0
+
+
 def test_cleanup_expired_records_prunes_cache_and_history():
     db = database.SessionLocal()
     now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -728,10 +778,13 @@ def test_tariffs_json_loads_with_safe_fallback(tmp_path):
         load_tariff_config,
     )
 
+    assert TARIFF_CONFIG["effective_date"] == "2026-02-12"
     assert TARIFF_CONFIG["protected_consumer_limit_units"] == 200
     assert TARIFF_CONFIG["critical_usage_threshold_units"] == 300
-    assert len(TARIFF_CONFIG["slabs"]) == 5
-    assert TARIFF_CONFIG["slabs"][0]["rate"] == 22.0
+    assert len(TARIFF_CONFIG["slabs"]) == 8
+    assert TARIFF_CONFIG["slabs"][0]["rate"] == 22.44
+    assert TARIFF_CONFIG["slabs"][-1]["rate"] == 47.20
+    assert TARIFF_CONFIG["protected_slabs"][0]["rate"] == 10.54
     assert check_unit_alert(190)["status"] == "safe"
     assert check_unit_alert(200)["status"] == "warning"
     assert check_unit_alert(201)["status"] == "danger"
@@ -890,3 +943,116 @@ def test_parse_html_endpoint_rejects_bad_html_and_disco():
 
     assert bad_html.status_code == 400
     assert bad_disco.status_code == 422
+
+
+def _monthly_history(units_list):
+    month_names = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]
+    history = []
+    for index, units in enumerate(units_list):
+        year = 25 + index // 12
+        month = f"{month_names[index % 12]}{year}"
+        history.append({
+            "month": month,
+            "units": units,
+            "bill": units * 25,
+            "payment": 0,
+        })
+    return history
+
+
+def test_slab_savings_uses_live_bill_rate_and_protected_status():
+    protected_history = _monthly_history([150] * 6)
+    result = calculate_slab_savings(
+        90,
+        current_bill=1350,
+        history=protected_history,
+    )
+
+    assert result["is_protected"] is True
+    assert result["consumer_type"] == "protected"
+    assert result["rate_source"] == "bill"
+    assert result["effective_rate"] == 15.0
+    assert result["current_slab"].startswith("Protected")
+    assert result["type"] == "warning"
+    assert result["savings_rs"] == 150
+
+    fallback = calculate_slab_savings(90)
+    assert fallback["rate_source"] == "tariffs"
+    assert fallback["effective_rate"] == 22.44
+    assert fallback["is_protected"] is False
+
+    unprotected_history = _monthly_history([150, 150, 150, 150, 150, 250])
+    unprotected = calculate_slab_savings(
+        90,
+        current_bill=1350,
+        history=unprotected_history,
+    )
+    assert unprotected["is_protected"] is False
+
+    older_high_history = _monthly_history([250] + [150] * 6)
+    assert calculate_slab_savings(
+        150,
+        current_bill=3000,
+        history=older_high_history,
+    )["is_protected"] is True
+
+
+def test_multi_meter_advice_endpoint_and_over_limit_plan():
+    client = TestClient(app)
+    response = client.post(
+        "/multi-meter/advice",
+        json={
+            "meters": [
+                {"name": "Meter 1", "units": 190},
+                {"name": "Meter 2", "units": 30},
+            ]
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["protected_limit"] == 200
+    assert data["can_stay_protected"] is True
+    assert data["switch_from"] == "Meter 1"
+    assert data["switch_to"] == "Meter 2"
+    assert data["switch_after_units"] == 10
+    assert "Meter 2" in data["recommendation"]
+    assert data["meters"][0]["status"] == "warning"
+    assert data["meters"][0]["headroom"] == 10
+    assert data["meters"][1]["headroom"] == 170
+
+    over = advise_multi_meter([
+        {"name": "Meter 1", "units": 220},
+        {"name": "Meter 2", "units": 30},
+    ])
+    assert over["units_to_shift"] == 20
+    assert over["transfers"][0] == {
+        "from": "Meter 1",
+        "to": "Meter 2",
+        "units": 20,
+    }
+
+    too_few = client.post(
+        "/multi-meter/advice",
+        json={"meters": [{"name": "Meter 1", "units": 190}]},
+    )
+    assert too_few.status_code == 422
+
+
+def test_analytics_trend_handles_recent_drop_and_zero_usage():
+    dropping_history = _monthly_history(
+        [100, 120, 140, 160, 180, 200, 220, 240, 260, 100, 60, 40]
+    )
+    dropping = analyze_bill_history(dropping_history)
+    assert dropping["trend"]["direction"] == "decreasing"
+    assert dropping["trend"]["recent_3m_avg"] < dropping["trend"]["avg_12m"]
+
+    idle_history = _monthly_history(
+        [100, 120, 140, 160, 180, 200, 220, 240, 260, 280, 300, 0]
+    )
+    idle = analyze_bill_history(idle_history)
+    assert idle["trend"]["direction"] == "low_usage"
+    assert "0 units" in idle["trend"]["message"]

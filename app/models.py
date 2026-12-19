@@ -7,6 +7,7 @@ class BillHistory(BaseModel):
     units: int
     bill: int
     payment: int
+    status: str | None = None
 
 
 class BillResponse(BaseModel):
@@ -20,6 +21,8 @@ class BillResponse(BaseModel):
     current_units: int
     current_bill: int
     grand_total: int
+    payment_status: str = "UNKNOWN"
+    arrears: int = 0
     history: List[BillHistory]
 
 class AlertResponse(BaseModel):

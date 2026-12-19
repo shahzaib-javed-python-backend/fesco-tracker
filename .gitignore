@@ -37,3 +37,6 @@ Thumbs.db
 
 # Logs
 *.log
+*.db
+*.db-shm
+*.db-wal

@@ -629,6 +629,24 @@
         body:not(.dark) .model-row-dark strong { color: #f5f8fc; }
         body:not(.dark) .model-row-dark .model-metric-label { color: rgba(255, 255, 255, 0.78) !important; }
         body:not(.dark) .model-row-dark .model-metric-value { color: #ffffff !important; }
+        .bill-card-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 15px; }
+        .bill-card-head .section-title { margin-bottom: 0; }
+        .payment-badge { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px; font-size: 0.78em; font-weight: 700; letter-spacing: 0.4px; text-transform: uppercase; border: 1px solid transparent; }
+        .payment-badge.paid { background: rgba(21, 148, 71, 0.12); color: #13803f; border-color: rgba(21, 148, 71, 0.35); }
+        .payment-badge.unpaid { background: rgba(235, 51, 73, 0.1); color: #c62839; border-color: rgba(235, 51, 73, 0.3); }
+        .payment-badge.unknown { background: var(--surface-soft); color: var(--muted); border-color: var(--line); }
+        body.dark .payment-badge.paid { color: #5fe38f; }
+        body.dark .payment-badge.unpaid { color: #ff8b96; }
+        .arrears-note { margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: rgba(242, 153, 74, 0.12); border: 1px solid rgba(242, 153, 74, 0.35); color: var(--ink); font-size: 0.9em; line-height: 1.5; }
+        .multi-meter-row { display: grid; grid-template-columns: 1fr 140px auto; gap: 10px; align-items: center; }
+        .multi-meter-row input { width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-soft); color: var(--ink); }
+        .multi-meter-result { padding: 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-soft); line-height: 1.55; }
+        .multi-meter-result.green { border-color: rgba(21, 148, 71, 0.4); background: rgba(21, 148, 71, 0.08); }
+        .multi-meter-result.orange { border-color: rgba(242, 153, 74, 0.45); background: rgba(242, 153, 74, 0.1); }
+        .multi-meter-result.red { border-color: rgba(235, 51, 73, 0.4); background: rgba(235, 51, 73, 0.08); }
+        .multi-meter-meter { display: flex; justify-content: space-between; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 0.92em; }
+        .multi-meter-meter:last-child { border-bottom: 0; }
+        @media (max-width: 600px) { .multi-meter-row { grid-template-columns: 1fr; } }
     </style>
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 </head>
@@ -711,6 +729,19 @@
             <a class="service-link" href="https://fesco.com.pk/tariff" target="_blank" rel="noopener"><strong>Tariff information</strong><span>Visit the official FESCO tariff resource.</span></a>
             <a class="service-link" href="https://fesco.com.pk/contact_feedback" target="_blank" rel="noopener"><strong>Customer support</strong><span>Reach official FESCO support and feedback channels.</span></a>
         </section>
+
+        <div class="card" id="multiMeterCard">
+            <div class="section-title" id="multiMeterTitle">🔌 Multi-Meter Load Splitter</div>
+            <p id="multiMeterHelp" style="font-size: 0.92em; color: var(--muted); margin-bottom: 12px;">
+                Enter current units for 2 or more meters. Get an exact plan to keep each meter under the 200-unit Protected limit.
+            </p>
+            <div id="multiMeterInputs" style="display: flex; flex-direction: column; gap: 10px;"></div>
+            <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px;">
+                <button type="button" onclick="addMeterInput()" style="background: var(--brand-green);" id="addMeterBtn">+ Add meter</button>
+                <button type="button" onclick="checkMultiMeter()" id="checkMeterBtn">Check load split</button>
+            </div>
+            <div id="multiMeterResult" style="margin-top: 15px;"></div>
+        </div>
 
         <div class="card" id="savedMetersCard" style="display:none;">
             <div class="section-title" id="savedMetersTitle">👥 Saved Meters</div>
@@ -825,6 +856,12 @@
                 units: "Units",
                 current_bill_short: "Current Bill",
                 grand_total: "Grand Total",
+                payment_status: "Payment Status",
+                paid: "Paid",
+                unpaid: "Unpaid",
+                status_unknown: "Status unavailable",
+                arrears_prefix: "Includes Rs",
+                arrears_suffix: "arrears / pending payment reflection (PITC takes 24–48h to update)",
                 days_passed: "Days Passed",
                 daily_avg: "Daily Average",
                 predicted_units: "Predicted Units",
@@ -860,6 +897,12 @@
                 tab_analytics: "Analytics",
                 tab_ml: "ML",
                 tab_history: "History",
+                multi_meter_title: "🔌 Multi-Meter Load Splitter",
+                multi_meter_help: "Enter current units for 2 or more meters. Get an exact plan to keep each meter under the 200-unit Protected limit.",
+                add_meter: "+ Add meter",
+                check_meter_split: "Check load split",
+                multi_meter_error: "Enter valid units for at least 2 meters.",
+                multi_meter_meter_placeholder: "Meter name",
             },
             ur: {
                 app_title: "⚡ بجلی بل ٹریکر",
@@ -892,6 +935,12 @@
                 units: "یونٹ",
                 current_bill_short: "موجودہ بل",
                 grand_total: "کل واجبات",
+                payment_status: "ادائیگی کی حیثیت",
+                paid: "ادا شدہ",
+                unpaid: "غیر ادا شدہ",
+                status_unknown: "حیثیت دستیاب نہیں",
+                arrears_prefix: "اس میں",
+                arrears_suffix: "روپے بقایا شامل ہیں / ادائیگی کی عکاسی میں 24–48 گھنٹے لگتے ہیں (PITC)",
                 days_passed: "گزرے دن",
                 daily_avg: "روزانہ اوسط",
                 predicted_units: "متوقع یونٹ",
@@ -927,6 +976,12 @@
                 tab_analytics: "تجزیہ",
                 tab_ml: "ایم ایل",
                 tab_history: "تاریخ",
+                multi_meter_title: "🔌 ملٹی میٹر لوڈ اسپلٹر",
+                multi_meter_help: "2 یا زیادہ میٹرز کے موجودہ یونٹ درج کریں اور 200 یونٹ محفوظ حد کے اندر رہنے کا درست پلان حاصل کریں۔",
+                add_meter: "+ میٹر شامل کریں",
+                check_meter_split: "لوڈ اسپلٹ چیک کریں",
+                multi_meter_error: "کم از کم 2 میٹرز کے لیے درست یونٹ درج کریں۔",
+                multi_meter_meter_placeholder: "میٹر کا نام",
             }
         };
 
@@ -972,6 +1027,13 @@
             document.getElementById('tabAnalytics').textContent = t('tab_analytics');
             document.getElementById('tabMl').textContent = t('tab_ml');
             document.getElementById('tabHistory').textContent = t('tab_history');
+            document.getElementById('multiMeterTitle').textContent = t('multi_meter_title');
+            document.getElementById('multiMeterHelp').textContent = t('multi_meter_help');
+            document.getElementById('addMeterBtn').textContent = t('add_meter');
+            document.getElementById('checkMeterBtn').textContent = t('check_meter_split');
+            document.querySelectorAll('.multi-meter-name').forEach(input => {
+                input.placeholder = t('multi_meter_meter_placeholder');
+            });
         }
 
         // Tabs
@@ -1191,6 +1253,75 @@
             searchBill();
         }
 
+        function createMeterRow(name, units) {
+            const row = document.createElement('div');
+            row.className = 'multi-meter-row';
+            row.innerHTML = `
+                <input type="text" class="multi-meter-name" maxlength="60" placeholder="${t('multi_meter_meter_placeholder')}">
+                <input type="number" class="multi-meter-units" min="0" step="1" placeholder="Units">
+                <button type="button" onclick="this.closest('.multi-meter-row').remove()" style="background: transparent; color: #eb3349; border: 1px solid rgba(235, 51, 73, 0.35);" aria-label="Remove meter">×</button>
+            `;
+            row.querySelector('.multi-meter-name').value = name || '';
+            row.querySelector('.multi-meter-units').value = units;
+            return row;
+        }
+
+        function initMultiMeter() {
+            const inputs = document.getElementById('multiMeterInputs');
+            inputs.innerHTML = '';
+            inputs.appendChild(createMeterRow('Meter 1', 190));
+            inputs.appendChild(createMeterRow('Meter 2', 30));
+        }
+
+        function addMeterInput() {
+            const inputs = document.getElementById('multiMeterInputs');
+            const count = inputs.querySelectorAll('.multi-meter-row').length + 1;
+            if (count > 20) return;
+            inputs.appendChild(createMeterRow(`Meter ${count}`, ''));
+        }
+
+        async function checkMultiMeter() {
+            const resultBox = document.getElementById('multiMeterResult');
+            const rows = Array.from(document.querySelectorAll('#multiMeterInputs .multi-meter-row'));
+            const meters = rows.map((row, index) => ({
+                name: row.querySelector('.multi-meter-name').value.trim() || `Meter ${index + 1}`,
+                units: Number(row.querySelector('.multi-meter-units').value),
+            }));
+            if (meters.length < 2 || meters.some(m => !Number.isFinite(m.units) || m.units < 0)) {
+                resultBox.innerHTML = `<div class="multi-meter-result red">${t('multi_meter_error')}</div>`;
+                return;
+            }
+            resultBox.innerHTML = `<div class="multi-meter-result">Checking...</div>`;
+            try {
+                const res = await fetch('/multi-meter/advice', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ meters: meters.map(m => ({ name: m.name, units: Math.round(m.units) })) }),
+                });
+                if (!res.ok) {
+                    let detail = `Request failed (${res.status})`;
+                    try { detail = (await res.json()).detail || detail; } catch (_) { }
+                    throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
+                }
+                const data = await res.json();
+                const meterRows = (data.meters || []).map(m => `
+                    <div class="multi-meter-meter">
+                        <span><strong>${m.name}</strong>: ${m.units} units</span>
+                        <span>${m.headroom} units room</span>
+                    </div>
+                `).join('');
+                resultBox.innerHTML = `
+                    <div class="multi-meter-result ${data.color || 'green'}">
+                        <div style="font-weight: 700; margin-bottom: 8px;">${data.can_stay_protected ? '✅ Protected limit is safe' : '⚠️ Protected limit cannot be kept for all meters'}</div>
+                        <div style="margin-bottom: 10px;">${data.recommendation}</div>
+                        ${meterRows}
+                    </div>
+                `;
+            } catch (err) {
+                resultBox.innerHTML = `<div class="multi-meter-result red">${err.message}</div>`;
+            }
+        }
+
         window.addEventListener('DOMContentLoaded', () => {
             loadTheme();
             const savedLang = localStorage.getItem('language') || 'en';
@@ -1201,6 +1332,7 @@
             }
             applyTranslations();
             renderSavedMeters();
+            initMultiMeter();
             loadRecentSearches();
             loadPopularSearches();
             checkBillReminders();
@@ -1285,6 +1417,15 @@
 
             window._historyData = bill.history;
 
+            const rawPaymentStatus = String(bill.payment_status || '').toUpperCase();
+            const paymentStatus = rawPaymentStatus === 'PAID' || rawPaymentStatus === 'UNPAID' ? rawPaymentStatus : 'UNKNOWN';
+            const paymentBadgeLabel = paymentStatus === 'PAID' ? t('paid') : paymentStatus === 'UNPAID' ? t('unpaid') : t('status_unknown');
+            const paymentBadge = `<span class="payment-badge ${paymentStatus.toLowerCase()}" title="${t('payment_status')}">${paymentBadgeLabel}</span>`;
+            const arrearsAmount = Number(bill.arrears || 0);
+            const arrearsNote = arrearsAmount > 0
+                ? `<div class="arrears-note">${t('arrears_prefix')} Rs ${arrearsAmount.toLocaleString('en-US')} ${t('arrears_suffix')}</div>`
+                : '';
+
             // OVERVIEW TAB
             const overviewHTML = `
                 ${demoBanner}
@@ -1312,7 +1453,10 @@
                 </div>
 
                 <div class="card">
-                    <div class="section-title">${t('current_bill')}</div>
+                    <div class="bill-card-head">
+                        <div class="section-title">${t('current_bill')}</div>
+                        ${paymentBadge}
+                    </div>
                     <div class="grid">
                         <div class="stat-box">
                             <div class="label">${t('units')}</div>
@@ -1327,6 +1471,7 @@
                             <div class="value">Rs ${bill.grand_total}</div>
                         </div>
                     </div>
+                    ${arrearsNote}
                 </div>
 
                 ${savings ? `
@@ -1403,9 +1548,9 @@
             const analyticsHTML = analytics ? `
                 <div class="card">
                     <div class="section-title">${t('analytics')}</div>
-                    <div style="background: ${analytics.trend.direction === 'increasing' ? 'rgba(235, 51, 73, 0.15)' : analytics.trend.direction === 'decreasing' ? 'rgba(17, 153, 142, 0.15)' : 'rgba(102, 126, 234, 0.15)'}; padding: 15px; border-radius: 10px; margin-bottom: 15px;">
+                    <div style="background: ${analytics.trend.direction === 'increasing' ? 'rgba(235, 51, 73, 0.15)' : (analytics.trend.direction === 'decreasing' || analytics.trend.direction === 'low_usage') ? 'rgba(17, 153, 142, 0.15)' : 'rgba(102, 126, 234, 0.15)'}; padding: 15px; border-radius: 10px; margin-bottom: 15px;">
                         <div style="font-weight: 700; font-size: 1.1em; margin-bottom: 5px;">
-                            ${analytics.trend.direction === 'increasing' ? '📈' : analytics.trend.direction === 'decreasing' ? '📉' : '➡️'}
+                            ${analytics.trend.direction === 'increasing' ? '📈' : analytics.trend.direction === 'decreasing' ? '📉' : analytics.trend.direction === 'low_usage' ? '💤' : '➡️'}
                             Trend: ${analytics.trend.direction.toUpperCase()}
                         </div>
                         <div style="font-size: 0.9em; color: var(--text-secondary);">${analytics.trend.message}</div>

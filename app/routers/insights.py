@@ -12,7 +12,9 @@ from app.dependencies import (
     validate_inputs,
 )
 from app.models import AlertResponse
+from app.schemas import MultiMeterAdviceRequest
 from app.services.alert_engine import (
+    advise_multi_meter,
     calculate_slab_savings,
     compare_with_last_year,
     predict_monthly_units,
@@ -82,8 +84,13 @@ async def get_comparison(request: Request, ref_no: str, disco: str = "fesco", db
 async def get_savings(request: Request, ref_no: str, disco: str = "fesco", db: Session = Depends(get_db)):
     ref_no, disco = validate_inputs(ref_no, disco)
     bill = await asyncio.to_thread(get_bill_data, db, ref_no, disco)
+    history = bill.get("history") or get_history_from_db(db, ref_no, disco)
 
-    savings = calculate_slab_savings(bill["current_units"])
+    savings = calculate_slab_savings(
+        bill["current_units"],
+        current_bill=bill.get("current_bill"),
+        history=history,
+    )
     if not savings:
         raise HTTPException(status_code=400, detail="Could not calculate savings")
 
@@ -92,6 +99,16 @@ async def get_savings(request: Request, ref_no: str, disco: str = "fesco", db: S
         "current_units": bill["current_units"],
         **savings,
     }
+
+
+@router.post("/multi-meter/advice")
+@limiter.limit("20/minute")
+async def multi_meter_advice(request: Request, payload: MultiMeterAdviceRequest):
+    advice = await asyncio.to_thread(
+        advise_multi_meter,
+        [meter.model_dump() for meter in payload.meters],
+    )
+    return advice
 
 
 @router.get("/analytics/{ref_no}")

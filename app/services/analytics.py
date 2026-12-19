@@ -92,7 +92,23 @@ def analyze_bill_history(history: list) -> dict:
     slope_raw, intercept = np.polyfit(x, y, 1)
     slope = float(slope_raw)
 
-    if slope > 5:
+    latest_units = float(units.iloc[-1])
+    recent_3m_avg = float(units.tail(3).mean())
+    avg_12m = float(units.tail(12).mean())
+    recent_drop = avg_12m > 0 and recent_3m_avg <= avg_12m * 0.75
+
+    if latest_units == 0:
+        trend = "low_usage"
+        trend_msg = (
+            f"Low usage: latest month is 0 units (3-month average {recent_3m_avg:.1f} units)"
+        )
+    elif recent_drop:
+        trend = "decreasing"
+        trend_msg = (
+            f"Your recent 3-month average ({recent_3m_avg:.1f} units) is below "
+            f"your 12-month average ({avg_12m:.1f} units)"
+        )
+    elif slope > 5:
         trend = "increasing"
         trend_msg = f"Your consumption is increasing (~{abs(slope):.1f} units/month)"
     elif slope < -5:
@@ -191,6 +207,8 @@ def analyze_bill_history(history: list) -> dict:
         "trend": {
             "direction": trend,
             "slope": round(slope, 2),
+            "recent_3m_avg": round(recent_3m_avg, 2),
+            "avg_12m": round(avg_12m, 2),
             "message": trend_msg,
         },
         "moving_averages": {

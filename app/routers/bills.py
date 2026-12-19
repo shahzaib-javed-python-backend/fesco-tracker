@@ -119,7 +119,11 @@ async def download_pdf(request: Request, ref_no: str, disco: str = "fesco", db: 
     comparison = compare_with_last_year(
         history, bill["current_units"], bill["bill_month"]
     ) if history else None
-    savings = calculate_slab_savings(bill["current_units"])
+    savings = calculate_slab_savings(
+        bill["current_units"],
+        current_bill=bill.get("current_bill"),
+        history=history,
+    )
 
     pdf_bytes = await asyncio.to_thread(
         generate_bill_pdf, bill, alert, prediction, stats, comparison, savings

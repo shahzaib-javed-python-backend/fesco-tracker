@@ -1,15 +1,23 @@
 {
-  "version": "2026-01",
+  "version": "2026-02-12",
+  "effective_date": "2026-02-12",
   "currency": "PKR",
   "protected_consumer_limit_units": 200,
   "warning_buffer_units": 10,
   "critical_usage_threshold_units": 300,
   "slab_proximity_units": 30,
   "slabs": [
-    {"name": "Slab 1", "min": 1, "max": 100, "rate": 22.0},
-    {"name": "Slab 2", "min": 101, "max": 200, "rate": 30.0},
-    {"name": "Slab 3", "min": 201, "max": 300, "rate": 37.0},
-    {"name": "Slab 4", "min": 301, "max": 400, "rate": 43.0},
-    {"name": "Slab 5", "min": 401, "max": 9999, "rate": 48.0}
+    {"name": "Slab 1", "min": 1, "max": 100, "rate": 22.44},
+    {"name": "Slab 2", "min": 101, "max": 200, "rate": 28.91},
+    {"name": "Slab 3", "min": 201, "max": 300, "rate": 33.10},
+    {"name": "Slab 4", "min": 301, "max": 400, "rate": 36.46},
+    {"name": "Slab 5", "min": 401, "max": 500, "rate": 38.95},
+    {"name": "Slab 6", "min": 501, "max": 600, "rate": 40.22},
+    {"name": "Slab 7", "min": 601, "max": 700, "rate": 41.85},
+    {"name": "Slab 8", "min": 701, "max": 99999, "rate": 47.20}
+  ],
+  "protected_slabs": [
+    {"name": "Protected Slab 1", "min": 1, "max": 100, "rate": 10.54},
+    {"name": "Protected Slab 2", "min": 101, "max": 200, "rate": 13.01}
   ]
 }

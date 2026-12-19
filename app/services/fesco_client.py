@@ -755,6 +755,7 @@ def _get_charges_breakdown(soup: BeautifulSoup) -> dict:
         "total_charges": ["TOTAL CHARGES"],
         "total_electricity_charges": ["TOTAL ELECTRICITY CHARGES"],
         "arrears": ["ARREARS", "ARREAR"],
+        "payment_status": ["PAYMENT STATUS", "BILL STATUS"],
     }
     for key, labels in summary_labels.items():
         if result.get(key):
@@ -799,19 +800,90 @@ def _is_month_token(text: str) -> bool:
     return bool(_MONTH_RE.match(_clean_text(text)))
 
 
-def _to_int(value: str | None) -> int:
+def _to_number(value) -> float | None:
     if value is None:
-        return 0
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
     text = _clean_text(str(value)).replace(",", "")
     if text.upper() in ("", "-", "--", "N/A", "NA", "NULL"):
-        return 0
+        return None
+    text = re.sub(r"(?i)\b(?:rs\.?|pkr)\b|₨", "", text).strip()
     match = re.search(r"-?\d+(?:\.\d+)?", text)
     if not match:
-        return 0
+        return None
     try:
-        return int(float(match.group(0)))
+        return float(match.group(0))
     except ValueError:
+        return None
+
+
+def _to_int(value: str | None) -> int:
+    number = _to_number(value)
+    return int(number) if number is not None else 0
+
+
+def _normalize_payment_status(value: str | None) -> str | None:
+    text = _clean_text(value).upper()
+    if not text:
+        return None
+    if re.search(r"\b(?:UNPAID|NOT\s+PAID|PENDING|OUTSTANDING|DUE)\b", text):
+        return "UNPAID"
+    if re.search(r"\b(?:PAID|CLEARED|RECEIVED)\b", text):
+        return "PAID"
+    if text == "U":
+        return "UNPAID"
+    if text == "P":
+        return "PAID"
+    return None
+
+
+def _history_month_key(value: str | None) -> tuple[int, int] | None:
+    months = {
+        "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
+        "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
+    }
+    text = _clean_text(value)
+    match = re.match(r"^([A-Za-z]{3,9})[\s\-/']*(\d{2}|\d{4})$", text)
+    if not match:
+        return None
+    month = months.get(match.group(1)[:3].upper())
+    if not month:
+        return None
+    year_text = match.group(2)
+    year = int(year_text) if len(year_text) == 4 else 2000 + int(year_text)
+    return year, month
+
+
+def _latest_history_payment_status(history: list[dict]) -> str | None:
+    """Read the payment status from the latest history row."""
+    if not history:
+        return None
+    indexed = list(enumerate(history))
+    has_dates = any(_history_month_key(row.get("month")) for _, row in indexed)
+    if has_dates:
+        indexed.sort(
+            key=lambda item: (
+                _history_month_key(item[1].get("month")) or (-1, -1),
+                item[0],
+            ),
+            reverse=True,
+        )
+    else:
+        indexed.reverse()
+    for _, row in indexed:
+        status = _normalize_payment_status(row.get("status"))
+        if status:
+            return status
+    return None
+
+
+def _compute_arrears(payable_within, current_bill) -> int:
+    payable = _to_number(payable_within)
+    current = _to_number(current_bill)
+    if payable is None or current is None:
         return 0
+    return int(max(0, payable - current))
 
 
 def _get_history_from_divs(soup: BeautifulSoup) -> list:
@@ -1055,8 +1127,21 @@ def _parse_bill_html_safe(html: str) -> dict | None:
     current_units = _to_int(meter["units"])
 
     # Current bill / grand total int
-    current_bill = _to_int(charges.get("current_bill") or payable_within)
+    current_bill_raw = charges.get("current_bill") or payable_within
+    current_bill = _to_int(current_bill_raw)
     grand_total = _to_int(charges.get("grand_total") or payable_within)
+
+    # Payment status and arrears
+    bill_status_raw = (
+        _find_value_after_label(soup, ["PAYMENT STATUS", "BILL STATUS"])
+        or charges.get("payment_status")
+    )
+    payment_status = (
+        _normalize_payment_status(bill_status_raw)
+        or _latest_history_payment_status(history)
+        or "UNKNOWN"
+    )
+    arrears = _compute_arrears(payable_within, current_bill_raw)
 
     return {
         "reference_no": consumer["reference_no"],
@@ -1079,6 +1164,8 @@ def _parse_bill_html_safe(html: str) -> dict | None:
         "payable_after_due_date": payable_after,
         "current_bill": current_bill,
         "grand_total": grand_total,
+        "payment_status": payment_status,
+        "arrears": arrears,
         "charges": charges,
         "extra": extra,
         "history": history,

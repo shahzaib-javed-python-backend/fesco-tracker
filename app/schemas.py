@@ -44,6 +44,23 @@ class ParseBillHtmlRequest(BaseModel):
         return v
 
 
+class MeterUsage(BaseModel):
+    """One meter reading for the multi-meter load splitter."""
+    name: str = Field(default="Meter", min_length=1, max_length=60)
+    units: int = Field(..., ge=0, le=1_000_000)
+
+    @field_validator("name")
+    @classmethod
+    def normalize_name(cls, v: str) -> str:
+        cleaned = v.strip()
+        return cleaned or "Meter"
+
+
+class MultiMeterAdviceRequest(BaseModel):
+    """Request for protected-limit load splitting advice across 2+ meters."""
+    meters: list[MeterUsage] = Field(..., min_length=2, max_length=20)
+
+
 class EmailAlertRequest(BaseModel):
     """Email alert request."""
     email: str = Field(..., min_length=5, max_length=100)
