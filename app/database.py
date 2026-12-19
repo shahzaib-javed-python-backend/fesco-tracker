@@ -80,11 +80,68 @@ def _ensure_schema_upgrades() -> None:
         logger.warning("Schema upgrade check failed: %s", e)
 
 
+SCHEMA_VERSION = 2
+
+
+def _record_schema_version() -> None:
+    """Create the lightweight schema_meta table and store the current version."""
+    try:
+        with engine.begin() as conn:
+            conn.execute(text(
+                "CREATE TABLE IF NOT EXISTS schema_meta ("
+                "key VARCHAR(64) PRIMARY KEY, "
+                "value VARCHAR(255) NOT NULL)"
+            ))
+            stored = conn.execute(
+                text("SELECT value FROM schema_meta WHERE key = 'schema_version'")
+            ).scalar()
+            if stored is None:
+                conn.execute(
+                    text(
+                        "INSERT INTO schema_meta (key, value) "
+                        "VALUES ('schema_version', :version)"
+                    ),
+                    {"version": str(SCHEMA_VERSION)},
+                )
+            elif str(stored) != str(SCHEMA_VERSION):
+                conn.execute(
+                    text(
+                        "UPDATE schema_meta SET value = :version "
+                        "WHERE key = 'schema_version'"
+                    ),
+                    {"version": str(SCHEMA_VERSION)},
+                )
+    except Exception as e:  # pragma: no cover - defensive startup guard
+        logger.warning("Schema version tracking failed: %s", e)
+
+
+def get_schema_version(db: Session | None = None) -> int:
+    """Return the stored schema version, falling back to the code constant."""
+    owns_session = db is None
+    if owns_session:
+        db = SessionLocal()
+    try:
+        value = db.execute(
+            text("SELECT value FROM schema_meta WHERE key = 'schema_version'")
+        ).scalar()
+        return int(value) if value is not None else SCHEMA_VERSION
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return SCHEMA_VERSION
+    finally:
+        if owns_session:
+            db.close()
+
+
 def init_db():
     """Create all tables. Use Alembic migrations in production."""
     from app.models import user, meter, search  # noqa
     Base.metadata.create_all(bind=engine)
     _ensure_schema_upgrades()
+    _record_schema_version()
 
 
 CLEANUP_MIN_INTERVAL_SECONDS = 300

@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.data import get_search_history_page
-from app.database import get_db
+from app.database import get_db, get_schema_version
 from app.dependencies import (
     STATIC_DIR,
     get_cache_metrics,
@@ -45,12 +45,13 @@ def root():
 
 
 @router.get("/health")
-async def health_check():
+async def health_check(db: Session = Depends(get_db)):
     metrics = get_cache_metrics()
     return {
         "status": "ok",
         "service": settings.app_name,
         "version": settings.app_version,
+        "schema_version": get_schema_version(db),
         "demo_mode": settings.demo_mode,
         "cache": metrics,
         "cache_hits": metrics["hits"],

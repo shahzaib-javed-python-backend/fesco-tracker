@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import uuid
@@ -17,7 +18,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
 import app.database as database
@@ -717,3 +718,175 @@ def test_health_exposes_cache_metrics(monkeypatch):
     assert health["cache"]["misses"] == metrics["misses"]
     assert health["cache_hits"] == metrics["hits"]
     assert health["cache_misses"] == metrics["misses"]
+
+
+def test_tariffs_json_loads_with_safe_fallback(tmp_path):
+    from app.services.alert_engine import (
+        DEFAULT_TARIFF_CONFIG,
+        TARIFF_CONFIG,
+        check_unit_alert,
+        load_tariff_config,
+    )
+
+    assert TARIFF_CONFIG["protected_consumer_limit_units"] == 200
+    assert TARIFF_CONFIG["critical_usage_threshold_units"] == 300
+    assert len(TARIFF_CONFIG["slabs"]) == 5
+    assert TARIFF_CONFIG["slabs"][0]["rate"] == 22.0
+    assert check_unit_alert(190)["status"] == "safe"
+    assert check_unit_alert(200)["status"] == "warning"
+    assert check_unit_alert(201)["status"] == "danger"
+    assert check_unit_alert(301)["status"] == "critical"
+
+    missing = tmp_path / "missing.json"
+    assert load_tariff_config(missing) == DEFAULT_TARIFF_CONFIG
+
+    malformed = tmp_path / "malformed.json"
+    malformed.write_text("{not valid json", encoding="utf-8")
+    assert load_tariff_config(malformed) == DEFAULT_TARIFF_CONFIG
+
+    custom = tmp_path / "custom.json"
+    custom.write_text(
+        json.dumps(
+            {
+                "version": "2027-01",
+                "currency": "PKR",
+                "protected_consumer_limit_units": 300,
+                "warning_buffer_units": 10,
+                "critical_usage_threshold_units": 400,
+                "slab_proximity_units": 20,
+                "slabs": [
+                    {"name": "Flat", "min": 1, "max": 500, "rate": 50.0},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = load_tariff_config(custom)
+    assert loaded["protected_consumer_limit_units"] == 300
+    assert loaded["critical_usage_threshold_units"] == 400
+    assert loaded["slabs"][0]["rate"] == 50.0
+
+
+_SAMPLE_PITC_BILL_HTML = """
+<html><body>
+  <div class="label-row">
+    <span class="en-lbl">REFERENCE NO</span>
+  </div>
+  <div class="val-space val-space--ref-no">19 13133 1109061</div>
+  <div class="label-row">
+    <span class="en-lbl">UNITS</span>
+  </div>
+  <div class="val-space">243</div>
+  <div class="right-panel-box">
+    <div class="right-section-cell">
+      <div class="right-panel-label-row">
+        <span class="right-panel-en">BILL MONTH</span>
+        <span class="ur-lbl">مہینہ بل</span>
+      </div>
+      <div class="right-main-val">NOV 26</div>
+    </div>
+    <div class="right-grid-2col">
+      <div class="right-grid-cell">
+        <span class="right-panel-en right-panel-en--block">READING DATE</span>
+        <span class="ur-lbl right-panel-ur--block">تاریخ ریڈنگ</span>
+        <span class="right-panel-date-val">27 NOV 26</span>
+      </div>
+    </div>
+  </div>
+  <div class="payable-card">
+    <div class="payable-card-amount">3077</div>
+  </div>
+  <div class="history-row">
+    <div class="history-cell">Aug25</div><div class="history-cell">Paid</div>
+    <div class="history-cell">288</div><div class="history-cell">11590</div>
+    <div class="history-cell">0</div>
+  </div>
+  <div class="history-row">
+    <div class="history-cell">Sep25</div><div class="history-cell">Paid</div>
+    <div class="history-cell">225</div><div class="history-cell">21303</div>
+    <div class="history-cell">21303</div>
+  </div>
+  <div class="history-row">
+    <div class="history-cell">Oct25</div><div class="history-cell">Paid</div>
+    <div class="history-cell">177</div><div class="history-cell">6431</div>
+    <div class="history-cell">6966</div>
+  </div>
+  <div class="history-row">
+    <div class="history-cell">Nov25</div><div class="history-cell">Paid</div>
+    <div class="history-cell">124</div><div class="history-cell">4592</div>
+    <div class="history-cell">4987</div>
+  </div>
+  <div class="history-row">
+    <div class="history-cell">Dec25</div><div class="history-cell">Paid</div>
+    <div class="history-cell">92</div><div class="history-cell">2668</div>
+    <div class="history-cell">2907</div>
+  </div>
+  <div class="history-row">
+    <div class="history-cell">Jan26</div><div class="history-cell">Paid</div>
+    <div class="history-cell">96</div><div class="history-cell">2846</div>
+    <div class="history-cell">3096</div>
+  </div>
+</body></html>
+"""
+
+
+def test_parse_html_endpoint_caches_bill_for_analytics_and_pdf():
+    client = TestClient(app)
+
+    parsed = client.post(
+        "/bill/parse-html",
+        json={"html_content": _SAMPLE_PITC_BILL_HTML, "disco": "fesco"},
+    )
+    assert parsed.status_code == 200
+    data = parsed.json()
+    assert data["reference_no"] == "19131331109061"
+    assert data["disco"] == "FESCO"
+    assert data["current_units"] == 243
+    assert data["reading_date"] == "2026-11-27"
+    assert len(data["history"]) == 6
+
+    reference_no = data["reference_no"]
+    prediction = client.get(f"/predict/{reference_no}?disco=fesco")
+    analytics = client.get(f"/analytics/{reference_no}?disco=fesco")
+    pdf = client.get(f"/download-pdf/{reference_no}?disco=fesco")
+
+    assert prediction.status_code == 200
+    assert prediction.json()["current_units"] == 243
+    assert analytics.status_code == 200
+    assert analytics.json()["summary"]["total_months"] == 6
+    assert pdf.status_code == 200
+    assert pdf.content.startswith(b"%PDF")
+
+
+def test_schema_version_is_tracked_and_exposed_in_health():
+    database.init_db()
+    db = database.SessionLocal()
+    try:
+        stored = db.execute(
+            text("SELECT value FROM schema_meta WHERE key = 'schema_version'")
+        ).scalar()
+        assert stored == str(database.SCHEMA_VERSION)
+        assert database.get_schema_version(db) == database.SCHEMA_VERSION
+    finally:
+        db.close()
+
+    client = TestClient(app)
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json()["schema_version"] == database.SCHEMA_VERSION
+
+
+def test_parse_html_endpoint_rejects_bad_html_and_disco():
+    client = TestClient(app)
+
+    bad_html = client.post(
+        "/bill/parse-html",
+        json={"html_content": "<html><body>broken</body></html>", "disco": "fesco"},
+    )
+    bad_disco = client.post(
+        "/bill/parse-html",
+        json={"html_content": _SAMPLE_PITC_BILL_HTML, "disco": "unknown"},
+    )
+
+    assert bad_html.status_code == 400
+    assert bad_disco.status_code == 422

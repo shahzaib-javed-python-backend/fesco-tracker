@@ -183,6 +183,59 @@ def _add_history(db: Session, ref_no: str, disco: str, bill: dict) -> None:
     )
 
 
+def store_bill_data(
+    db: Session,
+    ref_no: str,
+    disco: str,
+    bill: dict,
+    *,
+    record_history: bool = False,
+) -> None:
+    """Store a parsed/fetched bill in cache and optionally record search history."""
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    expires_at = now + timedelta(minutes=settings.cache_ttl_minutes)
+    payload = json.dumps(bill, default=str)
+    cached = db.query(CachedBill.id).filter(
+        CachedBill.reference_no == ref_no,
+        CachedBill.disco == disco,
+    ).order_by(CachedBill.expires_at.desc()).first()
+    try:
+        if cached is not None:
+            db.query(CachedBill)\
+                .filter(CachedBill.id == cached[0])\
+                .update(
+                    {
+                        CachedBill.bill_data: payload,
+                        CachedBill.fetched_at: now,
+                        CachedBill.expires_at: expires_at,
+                    },
+                    synchronize_session=False,
+                )
+        else:
+            db.add(CachedBill(
+                reference_no=ref_no,
+                disco=disco,
+                bill_data=payload,
+                fetched_at=now,
+                expires_at=expires_at,
+            ))
+        if record_history:
+            _add_history(db, ref_no, disco, bill)
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception(
+            "bill_persist_failed",
+            extra={
+                "ref": mask_reference(ref_no),
+                "disco": disco,
+                "status": "db_error",
+            },
+        )
+        raise
+    _run_throttled_cleanup(db)
+
+
 def get_bill_data(
     db: Session,
     ref_no: str,

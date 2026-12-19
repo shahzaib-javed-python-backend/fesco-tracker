@@ -28,6 +28,22 @@ class BillRequest(BaseModel):
         return v
 
 
+class ParseBillHtmlRequest(BaseModel):
+    """Raw PITC bill HTML request validation."""
+    html_content: str = Field(..., min_length=1, max_length=2_000_000)
+    disco: str = Field(default="fesco")
+
+    @field_validator("disco")
+    @classmethod
+    def validate_disco(cls, v: str) -> str:
+        v = v.lower()
+        if v not in SUPPORTED_DISCOS:
+            raise ValueError(
+                f"DISCO must be one of: {', '.join(sorted(SUPPORTED_DISCOS))}"
+            )
+        return v
+
+
 class EmailAlertRequest(BaseModel):
     """Email alert request."""
     email: str = Field(..., min_length=5, max_length=100)

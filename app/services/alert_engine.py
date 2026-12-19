@@ -1,28 +1,125 @@
+import json
+import logging
+from copy import deepcopy
 from datetime import date
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+_TARIFF_CONFIG_PATH = Path(__file__).resolve().parent.parent / "tariffs.json"
+
+DEFAULT_TARIFF_CONFIG = {
+    "version": "2026-01",
+    "currency": "PKR",
+    "protected_consumer_limit_units": 200,
+    "warning_buffer_units": 10,
+    "critical_usage_threshold_units": 300,
+    "slab_proximity_units": 30,
+    "slabs": [
+        {"name": "Slab 1", "min": 1, "max": 100, "rate": 22.0},
+        {"name": "Slab 2", "min": 101, "max": 200, "rate": 30.0},
+        {"name": "Slab 3", "min": 201, "max": 300, "rate": 37.0},
+        {"name": "Slab 4", "min": 301, "max": 400, "rate": 43.0},
+        {"name": "Slab 5", "min": 401, "max": 9999, "rate": 48.0},
+    ],
+}
+
+
+def _normalize_tariff_config(data) -> dict | None:
+    """Validate tariff data and return a normalized config, or None if invalid."""
+    if not isinstance(data, dict):
+        return None
+    try:
+        protected = int(data["protected_consumer_limit_units"])
+        warning_buffer = int(data.get("warning_buffer_units", 10))
+        critical = int(data.get("critical_usage_threshold_units", 300))
+        proximity = int(data.get("slab_proximity_units", 30))
+        slabs_raw = data["slabs"]
+        if (
+            protected <= 0
+            or warning_buffer < 0
+            or warning_buffer >= protected
+            or critical < protected
+            or proximity < 0
+            or not isinstance(slabs_raw, list)
+            or not slabs_raw
+        ):
+            return None
+
+        slabs = []
+        for slab in slabs_raw:
+            if not isinstance(slab, dict):
+                return None
+            name = str(slab.get("name") or "").strip()
+            min_units = int(slab["min"])
+            max_units = int(slab["max"])
+            rate = float(slab["rate"])
+            if not name or min_units < 0 or max_units < min_units or rate < 0:
+                return None
+            slabs.append({
+                "name": name,
+                "min": min_units,
+                "max": max_units,
+                "rate": rate,
+            })
+
+        slabs.sort(key=lambda item: item["min"])
+        return {
+            "version": str(data.get("version") or DEFAULT_TARIFF_CONFIG["version"]),
+            "currency": str(data.get("currency") or DEFAULT_TARIFF_CONFIG["currency"]),
+            "protected_consumer_limit_units": protected,
+            "warning_buffer_units": warning_buffer,
+            "critical_usage_threshold_units": critical,
+            "slab_proximity_units": proximity,
+            "slabs": slabs,
+        }
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def load_tariff_config(path: str | Path | None = None) -> dict:
+    """Load tariff config from JSON; fall back to safe defaults on any error."""
+    config_path = Path(path) if path is not None else _TARIFF_CONFIG_PATH
+    try:
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+        config = _normalize_tariff_config(data)
+        if config is not None:
+            return config
+        logger.warning("Invalid tariff config at %s; using defaults", config_path)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+        logger.warning("Could not load tariff config at %s: %s", config_path, e)
+    return deepcopy(DEFAULT_TARIFF_CONFIG)
+
+
+TARIFF_CONFIG = load_tariff_config()
+
 
 def check_unit_alert(units: int) -> dict:
-    if units <= 190:
+    protected_limit = TARIFF_CONFIG["protected_consumer_limit_units"]
+    safe_max = protected_limit - TARIFF_CONFIG["warning_buffer_units"]
+    critical_threshold = TARIFF_CONFIG["critical_usage_threshold_units"]
+    if units <= safe_max:
         return {
             "status": "safe",
             "message": f"Safe zone. You have used {units} units.",
             "color": "green",
         }
-    elif 191 <= units <= 200:
+    elif units <= protected_limit:
         return {
             "status": "warning",
-            "message": f"Warning! {units} units - close to 200.",
+            "message": f"Warning! {units} units - close to {protected_limit}.",
             "color": "orange",
         }
-    elif 201 <= units <= 300:
+    elif units <= critical_threshold:
         return {
             "status": "danger",
-            "message": f"Alert! {units} units - crossed 200.",
+            "message": f"Alert! {units} units - crossed {protected_limit}.",
             "color": "red",
         }
     else:
         return {
             "status": "critical",
-            "message": f"Critical! {units} units - crossed 300, bill is very high!",
+            "message": f"Critical! {units} units - crossed {critical_threshold}, bill is very high!",
             "color": "darkred",
         }
 
@@ -100,7 +197,7 @@ def smart_alert(current_units: int, predicted_units: float) -> dict:
         return current_alert
 
     # Agar prediction danger hai lekin current safe
-    if predicted_units > 200:
+    if predicted_units > TARIFF_CONFIG["protected_consumer_limit_units"]:
         return {
             "status": "early_warning",
             "message": f"Early Warning! You have used {current_units} units so far, but at this pace you may reach {int(predicted_units)} units.",
@@ -185,13 +282,8 @@ def calculate_slab_savings(current_units: int) -> dict:
     - Agle slab tak kitne units door
     - Kitna bacha sakta hai
     """
-    slabs = [
-        {"name": "Slab 1", "min": 1,   "max": 100, "rate": 22.0},
-        {"name": "Slab 2", "min": 101, "max": 200, "rate": 30.0},
-        {"name": "Slab 3", "min": 201, "max": 300, "rate": 37.0},
-        {"name": "Slab 4", "min": 301, "max": 400, "rate": 43.0},
-        {"name": "Slab 5", "min": 401, "max": 9999, "rate": 48.0},
-    ]
+    slabs = TARIFF_CONFIG["slabs"]
+    proximity_units = TARIFF_CONFIG["slab_proximity_units"]
 
     if current_units <= 0:
         return {
@@ -211,6 +303,8 @@ def calculate_slab_savings(current_units: int) -> dict:
                 current_slab_idx = i
                 break
 
+    if current_slab_idx is None:
+        current_slab_idx = 0
     current_slab = slabs[current_slab_idx]
 
     # Agar user last slab mein hai
@@ -234,8 +328,8 @@ def calculate_slab_savings(current_units: int) -> dict:
     # User kitna door hai threshold se
     units_to_go = threshold - current_units  # Next slab mein jane ke liye
 
-    # Agar user 30 units ke andar hai threshold se (i.e., next slab mein jane wala hai)
-    if units_to_go <= 30 and units_to_go > 0:
+    # Agar user proximity threshold ke andar hai (next slab mein jane wala hai)
+    if units_to_go <= proximity_units and units_to_go > 0:
         # Warning: Next slab mein jane wala hai
         potential_extra_cost = units_to_go * rate_diff
         return {
@@ -252,7 +346,7 @@ def calculate_slab_savings(current_units: int) -> dict:
     prev_slab = slabs[current_slab_idx - 1] if current_slab_idx > 0 else None
     if prev_slab:
         units_over = current_units - prev_slab["max"]
-        if units_over <= 30 and units_over > 0:
+        if units_over <= proximity_units and units_over > 0:
             # Recently crossed previous threshold
             prev_rate_diff = current_slab["rate"] - prev_slab["rate"]
             extra_cost = units_over * prev_rate_diff

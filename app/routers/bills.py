@@ -7,15 +7,18 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
+from app.data import _convert_date
 from app.database import get_db
 from app.dependencies import (
     get_bill_data,
     get_history_from_db,
     get_units_stats_from_db,
     limiter,
+    store_bill_data,
     validate_inputs,
 )
 from app.models import BillResponse
+from app.schemas import ParseBillHtmlRequest
 from app.services.alert_engine import (
     calculate_slab_savings,
     compare_with_last_year,
@@ -23,6 +26,7 @@ from app.services.alert_engine import (
     predict_monthly_units,
     smart_alert,
 )
+from app.services.fesco_client import parse_bill_html
 from app.services.pdf_generator import generate_bill_pdf
 
 router = APIRouter()
@@ -58,6 +62,29 @@ async def get_bill(
     ref_no, disco = validate_inputs(ref_no, disco)
     bill = await asyncio.to_thread(
         get_bill_data, db, ref_no, disco, record_history=True
+    )
+    return bill
+
+
+@router.post("/bill/parse-html")
+@limiter.limit("10/minute")
+async def parse_bill_html_endpoint(
+    request: Request,
+    payload: ParseBillHtmlRequest,
+    db: Session = Depends(get_db),
+):
+    """Parse raw PITC bill HTML and cache it for analytics, ML, and PDF routes."""
+    bill = await asyncio.to_thread(parse_bill_html, payload.html_content)
+    if not bill:
+        raise HTTPException(status_code=400, detail="Could not parse bill HTML")
+
+    ref_no, disco = validate_inputs(str(bill.get("reference_no") or ""), payload.disco)
+    bill["reference_no"] = ref_no
+    bill["reading_date"] = _convert_date(bill.get("reading_date")) or bill.get("reading_date")
+    bill["disco"] = disco.upper()
+
+    await asyncio.to_thread(
+        store_bill_data, db, ref_no, disco, bill, record_history=True
     )
     return bill
 
