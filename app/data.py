@@ -1,3 +1,8 @@
+import logging
+import time
+from copy import deepcopy
+
+from app.config import mask_reference, settings
 from app.services.fesco_client import (
     PitcClientError,
     PitcParseError,
@@ -5,12 +10,12 @@ from app.services.fesco_client import (
     fetch_bill_html,
     parse_bill_html,
 )
-from app.config import mask_reference, settings
-from copy import deepcopy
+
+logger = logging.getLogger(__name__)
 
 
 # ============================================================
-# MOCK DATA (Fallback — jab server down ho)
+# MOCK DATA (Fallback when the upstream server is down)
 # ============================================================
 
 MOCK_BILLS = {
@@ -49,9 +54,7 @@ MOCK_BILLS = {
 # ============================================================
 
 def _convert_date(date_str: str | None) -> str | None:
-    """
-    '27 AUG 26' -> '2026-08-27' (ISO format)
-    """
+    """Convert '27 AUG 26' to '2026-08-27' (ISO format)."""
     if not date_str:
         return None
 
@@ -79,10 +82,7 @@ def _convert_date(date_str: str | None) -> str | None:
 # ============================================================
 
 def get_bill_by_reference(ref_no: str, disco: str = "fesco") -> dict | None:
-    """
-    1. Live fetch try karo with disco parameter
-    2. Fail ho to mock data se fallback
-    """
+    """Fetch live bill data for a supported DISCO with debug fallback."""
     disco = str(disco or "").strip().lower()
     if disco not in SUPPORTED_DISCOS:
         raise PitcClientError(f"Unsupported DISCO: {disco}")
@@ -99,15 +99,27 @@ def get_bill_by_reference(ref_no: str, disco: str = "fesco") -> dict | None:
         })
         return demo_bill
 
-    print(f"[DATA] Fetching live bill from {disco.upper()} for {mask_reference(ref_no)}...")
+    masked_ref = mask_reference(ref_no)
+    start = time.perf_counter()
+    logger.info(
+        "live_fetch_start",
+        extra={"ref": masked_ref, "disco": disco, "status": "start"},
+    )
 
-    # Try live fetch
     try:
         html = fetch_bill_html(ref_no, disco=disco)
     except PitcClientError as e:
-        print(f"[DATA] Live fetch error: {e}")
+        logger.warning(
+            "live_fetch_error",
+            extra={
+                "ref": masked_ref,
+                "disco": disco,
+                "status": "error",
+                "error": type(e).__name__,
+                "latency_ms": round((time.perf_counter() - start) * 1000, 1),
+            },
+        )
         if settings.debug:
-            print("[DATA] ⚠️ Live fetch fail — debug mock data use kar rahe hain")
             return MOCK_BILLS.get(ref_no)
         raise
 
@@ -115,23 +127,45 @@ def get_bill_by_reference(ref_no: str, disco: str = "fesco") -> dict | None:
         try:
             data = parse_bill_html(html)
         except Exception as e:
-            print(f"[DATA] Parse error: {e}")
+            logger.warning(
+                "live_parse_error",
+                extra={
+                    "ref": masked_ref,
+                    "disco": disco,
+                    "status": "parse_error",
+                    "error": type(e).__name__,
+                },
+            )
             data = None
         if data:
             data["reading_date"] = _convert_date(data.get("reading_date"))
             data["disco"] = disco.upper()
-            
-            print(f"[DATA] ✅ Live data mila — Units: {data['current_units']}")
+            logger.info(
+                "live_fetch_complete",
+                extra={
+                    "ref": masked_ref,
+                    "disco": disco,
+                    "status": "success",
+                    "units": data.get("current_units"),
+                    "latency_ms": round((time.perf_counter() - start) * 1000, 1),
+                },
+            )
             return data
 
         if settings.debug:
-            print(f"[DATA] ⚠️ Live parse fail — debug mock data use kar rahe hain")
             return MOCK_BILLS.get(ref_no)
         raise PitcParseError("Could not parse the PITC bill page")
 
     if settings.debug:
-        print(f"[DATA] ⚠️ Live fetch fail — debug mock data use kar rahe hain")
         return MOCK_BILLS.get(ref_no)
 
-    print("[DATA] Live fetch fail — no bill returned")
+    logger.warning(
+        "live_fetch_empty",
+        extra={
+            "ref": masked_ref,
+            "disco": disco,
+            "status": "empty",
+            "latency_ms": round((time.perf_counter() - start) * 1000, 1),
+        },
+    )
     return None

@@ -1,6 +1,8 @@
 from pydantic import BaseModel, Field, field_validator
-from typing import Optional
 import re
+
+from app.config import is_valid_reference_no
+from app.services.fesco_client import SUPPORTED_DISCOS
 
 
 class BillRequest(BaseModel):
@@ -11,19 +13,18 @@ class BillRequest(BaseModel):
     @field_validator("reference_no")
     @classmethod
     def validate_reference_no(cls, v: str) -> str:
-        # Sirf ASCII digits allowed
-        if not re.match(r"^[0-9]{14}$", v, flags=re.ASCII):
+        if not is_valid_reference_no(v):
             raise ValueError("Reference number must be exactly 14 digits")
         return v
 
     @field_validator("disco")
     @classmethod
     def validate_disco(cls, v: str) -> str:
-        allowed = {"fesco", "lesco", "gepco", "mepco", "iesco",
-               "pesco", "hesco", "qesco", "sepco", "tesco"}
         v = v.lower()
-        if v not in allowed:
-            raise ValueError(f"DISCO must be one of: {', '.join(allowed)}")
+        if v not in SUPPORTED_DISCOS:
+            raise ValueError(
+                f"DISCO must be one of: {', '.join(sorted(SUPPORTED_DISCOS))}"
+            )
         return v
 
 
@@ -35,7 +36,7 @@ class EmailAlertRequest(BaseModel):
     @field_validator("ref_no")
     @classmethod
     def validate_ref_no(cls, v: str) -> str:
-        if not re.match(r"^[0-9]{14}$", v, flags=re.ASCII):
+        if not is_valid_reference_no(v):
             raise ValueError("Reference number must be exactly 14 digits")
         return v
 

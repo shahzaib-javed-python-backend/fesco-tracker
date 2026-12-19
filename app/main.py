@@ -11,7 +11,7 @@ import os
 import re
 from dotenv import load_dotenv
 
-from app.database import init_db, get_db, SessionLocal  # noqa: F401
+from app.database import init_db, SessionLocal  # noqa: F401
 from app.config import mask_reference, settings, validate_production_settings
 from app.data import get_bill_by_reference  # noqa: F401
 from app.dependencies import (
@@ -120,6 +120,12 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
         safe_path,
         type(exc).__name__,
         safe_error,
+        extra={
+            "method": request.method,
+            "path": safe_path,
+            "status": 500,
+            "error": type(exc).__name__,
+        },
     )
     return JSONResponse(
         status_code=500,

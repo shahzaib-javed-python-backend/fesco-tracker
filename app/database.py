@@ -1,8 +1,13 @@
 from datetime import datetime, timedelta, timezone
+import logging
+import threading
+import time
 
-from sqlalchemy import create_engine, event, select
+from sqlalchemy import and_, create_engine, event, inspect, or_, select, text
 from sqlalchemy.orm import sessionmaker, DeclarativeBase, Session
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 
 class Base(DeclarativeBase):
@@ -45,14 +50,7 @@ SessionLocal = sessionmaker(
 
 
 def get_db():
-    """
-    FastAPI dependency — database session per request.
-
-    Usage:
-        @app.get("/items")
-        def read_items(db: Session = Depends(get_db)):
-            ...
-    """
+    """FastAPI dependency — database session per request."""
     db = SessionLocal()
     try:
         yield db
@@ -60,14 +58,38 @@ def get_db():
         db.close()
 
 
+def _ensure_schema_upgrades() -> None:
+    """Add new optional columns/indexes on existing databases safely."""
+    from app.models.search import CachedBill, SearchHistory
+
+    try:
+        inspector = inspect(engine)
+        tables = set(inspector.get_table_names())
+        if "cached_bills" in tables:
+            columns = {col["name"] for col in inspector.get_columns("cached_bills")}
+            if "expires_at" not in columns:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text("ALTER TABLE cached_bills ADD COLUMN expires_at DATETIME")
+                    )
+        for model in (SearchHistory, CachedBill):
+            if model.__tablename__ in tables:
+                for index in model.__table__.indexes:
+                    index.create(bind=engine, checkfirst=True)
+    except Exception as e:  # pragma: no cover - defensive startup guard
+        logger.warning("Schema upgrade check failed: %s", e)
+
+
 def init_db():
-    """
-    Create all tables.
-    Note: Use Alembic migrations in production.
-    """
-    # Import models so Base.metadata knows about them
+    """Create all tables. Use Alembic migrations in production."""
     from app.models import user, meter, search  # noqa
     Base.metadata.create_all(bind=engine)
+    _ensure_schema_upgrades()
+
+
+CLEANUP_MIN_INTERVAL_SECONDS = 300
+_cleanup_lock = threading.Lock()
+_last_cleanup_monotonic: float | None = None
 
 
 def cleanup_expired_records(
@@ -75,9 +97,26 @@ def cleanup_expired_records(
     *,
     cache_ttl_minutes: int | None = None,
     max_history_rows: int = 10000,
+    force: bool = False,
+    min_interval_seconds: int = CLEANUP_MIN_INTERVAL_SECONDS,
 ) -> dict:
-    """Prune expired CachedBill rows and keep only the newest SearchHistory rows."""
+    """Prune expired CachedBill rows and keep only the newest SearchHistory rows.
+
+    Runs at most once per ``min_interval_seconds`` unless ``force=True``.
+    """
+    global _last_cleanup_monotonic
     from app.models.search import CachedBill, SearchHistory
+
+    now_monotonic = time.monotonic()
+    with _cleanup_lock:
+        interval = max(0, int(min_interval_seconds))
+        if (
+            not force
+            and _last_cleanup_monotonic is not None
+            and now_monotonic - _last_cleanup_monotonic < interval
+        ):
+            return {"deleted_cached_bills": 0, "deleted_history_rows": 0}
+        _last_cleanup_monotonic = now_monotonic
 
     owns_session = db is None
     if owns_session:
@@ -85,12 +124,19 @@ def cleanup_expired_records(
 
     ttl = settings.cache_ttl_minutes if cache_ttl_minutes is None else cache_ttl_minutes
     max_rows = max(1, int(max_history_rows))
-    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=ttl)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    cutoff = now - timedelta(minutes=ttl)
 
     try:
-        deleted_cached = db.query(CachedBill)\
-            .filter(CachedBill.fetched_at < cutoff)\
-            .delete(synchronize_session=False)
+        deleted_cached = db.query(CachedBill).filter(
+            or_(
+                CachedBill.expires_at <= now,
+                and_(
+                    CachedBill.expires_at.is_(None),
+                    CachedBill.fetched_at < cutoff,
+                ),
+            )
+        ).delete(synchronize_session=False)
 
         keep_ids = db.query(SearchHistory.id)\
             .order_by(SearchHistory.searched_at.desc(), SearchHistory.id.desc())\

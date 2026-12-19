@@ -1,12 +1,21 @@
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Text
+from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Index, Text
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from app.database import Base
 
 
 class SearchHistory(Base):
-    """Har search ka record."""
+    """Record of every bill search."""
     __tablename__ = "search_history"
+    __table_args__ = (
+        Index("ix_search_history_reference_searched_at", "reference_no", "searched_at"),
+        Index(
+            "ix_search_history_disco_reference_searched_at",
+            "disco",
+            "reference_no",
+            "searched_at",
+        ),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
@@ -25,11 +34,21 @@ class SearchHistory(Base):
 
 
 class CachedBill(Base):
-    """FESCO se fetch kiya hua bill ka cache."""
+    """Cached bill payload fetched from PITC."""
     __tablename__ = "cached_bills"
+    __table_args__ = (
+        Index("ix_cached_bills_reference_expires_at", "reference_no", "expires_at"),
+        Index(
+            "ix_cached_bills_reference_disco_expires_at",
+            "reference_no",
+            "disco",
+            "expires_at",
+        ),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     reference_no = Column(String, index=True)
     disco = Column(String, default="fesco")
     bill_data = Column(Text)  # JSON string
     fetched_at = Column(DateTime(timezone=True), server_default=func.now())
+    expires_at = Column(DateTime(timezone=True), nullable=True)

@@ -1,9 +1,16 @@
+import re
 import warnings
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 DEFAULT_SECRET_KEY = "change-me-in-production"
+REFERENCE_RE = re.compile(r"^[0-9]{14}$", flags=re.ASCII)
+
+
+def is_valid_reference_no(value: str | None) -> bool:
+    """Return True when value is exactly 14 ASCII digits."""
+    return bool(value) and bool(REFERENCE_RE.match(value))
 
 
 def mask_reference(ref_no: str | None) -> str:

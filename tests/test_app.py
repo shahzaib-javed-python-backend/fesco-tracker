@@ -54,6 +54,7 @@ def isolated_test_environment(tmp_path, monkeypatch):
     monkeypatch.setattr(database, "SessionLocal", TestSessionLocal)
     monkeypatch.setattr(main_module, "SessionLocal", TestSessionLocal)
     monkeypatch.setattr(main_module, "DEBUG", False)
+    monkeypatch.setattr(database, "_last_cleanup_monotonic", None)
 
     monkeypatch.setattr(settings, "database_url", test_db_url)
     monkeypatch.setattr(settings, "debug", False)
@@ -591,6 +592,7 @@ def test_cleanup_expired_records_prunes_cache_and_history():
     result = database.cleanup_expired_records(
         cache_ttl_minutes=10,
         max_history_rows=2,
+        force=True,
     )
 
     assert result == {"deleted_cached_bills": 1, "deleted_history_rows": 3}

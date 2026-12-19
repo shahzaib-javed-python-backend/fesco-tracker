@@ -84,22 +84,27 @@ async def sitemap():
 async def get_search_history(request: Request, db: Session = Depends(get_db), limit: int = 20):
     require_public_history()
     limit = min(max(1, limit), 100)
-    searches = db.query(SearchHistory)\
-        .order_by(SearchHistory.searched_at.desc())\
-        .limit(limit)\
-        .all()
+    rows = db.query(
+        SearchHistory.id,
+        SearchHistory.reference_no,
+        SearchHistory.disco,
+        SearchHistory.consumer_name,
+        SearchHistory.units,
+        SearchHistory.grand_total,
+        SearchHistory.searched_at,
+    ).order_by(SearchHistory.searched_at.desc()).limit(limit).all()
 
     return [
         {
-            "id": s.id,
-            "reference_no": s.reference_no,
-            "disco": s.disco,
-            "consumer_name": s.consumer_name,
-            "units": s.units,
-            "grand_total": s.grand_total,
-            "searched_at": s.searched_at.isoformat() if s.searched_at else None,
+            "id": row.id,
+            "reference_no": row.reference_no,
+            "disco": row.disco,
+            "consumer_name": row.consumer_name,
+            "units": row.units,
+            "grand_total": row.grand_total,
+            "searched_at": row.searched_at.isoformat() if row.searched_at else None,
         }
-        for s in searches
+        for row in rows
     ]
 
 
@@ -111,21 +116,22 @@ async def get_popular_searches(request: Request, db: Session = Depends(get_db), 
     limit = min(max(1, limit), 20)
     popular = db.query(
         SearchHistory.reference_no,
-        func.count(SearchHistory.reference_no).label("count")
+        func.count(SearchHistory.id).label("count"),
     ).group_by(SearchHistory.reference_no)\
-     .order_by(func.count(SearchHistory.reference_no).desc())\
+     .order_by(func.count(SearchHistory.id).desc())\
      .limit(limit)\
      .all()
 
-    return [{"reference_no": p[0], "count": p[1]} for p in popular]
+    return [{"reference_no": reference_no, "count": count} for reference_no, count in popular]
 
 
 @router.get("/db/cache-stats")
 @limiter.limit("30/minute")
 async def get_cache_stats(request: Request, db: Session = Depends(get_db)):
     require_public_history()
-    total_cached = db.query(CachedBill).count()
-    total_searches = db.query(SearchHistory).count()
+    cached_count = db.query(func.count(CachedBill.id)).scalar_subquery()
+    search_count = db.query(func.count(SearchHistory.id)).scalar_subquery()
+    total_cached, total_searches = db.query(cached_count, search_count).one()
 
     return {
         "total_cached_bills": total_cached,

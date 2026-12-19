@@ -11,11 +11,11 @@ from app.database import get_db
 from app.dependencies import (
     get_bill_data,
     get_history_from_db,
+    get_units_stats_from_db,
     limiter,
     validate_inputs,
 )
 from app.models import BillResponse
-from app.models.search import SearchHistory
 from app.services.alert_engine import (
     calculate_slab_savings,
     compare_with_last_year,
@@ -56,18 +56,9 @@ async def get_bill(
     db: Session = Depends(get_db),
 ):
     ref_no, disco = validate_inputs(ref_no, disco)
-    bill = await asyncio.to_thread(get_bill_data, db, ref_no, disco)
-
-    history = SearchHistory(
-        reference_no=ref_no,
-        disco=disco,
-        consumer_name=bill.get("name"),
-        units=bill.get("current_units"),
-        grand_total=bill.get("grand_total"),
+    bill = await asyncio.to_thread(
+        get_bill_data, db, ref_no, disco, record_history=True
     )
-    db.add(history)
-    db.commit()
-
     return bill
 
 
@@ -83,8 +74,7 @@ async def get_history(request: Request, ref_no: str, disco: str = "fesco", db: S
 @limiter.limit("20/minute")
 async def get_stats(request: Request, ref_no: str, disco: str = "fesco", db: Session = Depends(get_db)):
     ref_no, disco = validate_inputs(ref_no, disco)
-    history = get_history_from_db(db, ref_no, disco)
-    return get_units_stats(history)
+    return get_units_stats_from_db(db, ref_no, disco)
 
 
 @router.get("/download-pdf/{ref_no}")

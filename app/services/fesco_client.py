@@ -1,6 +1,7 @@
 import logging
 import re
 import threading
+import time
 from urllib.parse import urljoin
 
 import requests
@@ -17,6 +18,7 @@ except Exception:  # pragma: no cover - optional dependency
 logger = logging.getLogger(__name__)
 
 CAPTCHA_MAX_ATTEMPTS = 3
+FETCH_BUDGET_MULTIPLIER = 2.0
 CAPTCHA_IMAGE_HEADERS = {
     "Accept": "image/avif,image/webp,image/apng,image/png,image/*,*/*;q=0.8",
 }
@@ -48,10 +50,6 @@ def get_disco_url(disco: str | None) -> str:
         return DISCO_URLS[code]
     except KeyError:
         raise ValueError(f"Unsupported DISCO: {disco}") from None
-
-# Backward compatibility ke liye
-FESCO_HOME = DISCO_URLS["fesco"]
-FESCO_SUBMIT = DISCO_URLS["fesco"]
 
 HEADERS = {
     "User-Agent": (
@@ -255,12 +253,28 @@ def fetch_bill_html(ref_no: str, disco: str = "fesco") -> str:
         raise InvalidReferenceError("Reference number must be exactly 14 digits")
 
     normalized_disco = str(disco or "").strip().lower()
+    masked_ref = mask_reference(normalized_ref)
     try:
         home_url = get_disco_url(normalized_disco)
     except ValueError as e:
-        logger.info("[%s] Unsupported DISCO requested for %s", normalized_disco.upper(), mask_reference(ref_no))
+        logger.info(
+            "pitc_unsupported_disco",
+            extra={"disco": normalized_disco, "ref": masked_ref, "status": "rejected"},
+        )
         raise PitcClientError(str(e)) from e
     general_url = f"{home_url.rstrip('/')}/general"
+
+    start_time = time.monotonic()
+    deadline = start_time + max(1.0, float(settings.fesco_timeout) * FETCH_BUDGET_MULTIPLIER)
+
+    def remaining_budget() -> float:
+        return deadline - time.monotonic()
+
+    def request_timeout() -> float:
+        remaining = remaining_budget()
+        if remaining <= 0:
+            raise PitcUnreachableError("PITC request budget exceeded")
+        return min(float(settings.fesco_timeout), remaining)
 
     session = requests.Session()
     session.headers.update(HEADERS)
@@ -275,7 +289,7 @@ def fetch_bill_html(ref_no: str, disco: str = "fesco") -> str:
                 general_url,
                 params={"refno": normalized_ref},
                 headers={"Referer": home_url},
-                timeout=settings.fesco_timeout,
+                timeout=request_timeout(),
                 allow_redirects=True,
                 verify=True,
             )
@@ -286,7 +300,15 @@ def fetch_bill_html(ref_no: str, disco: str = "fesco") -> str:
 
         if direct is not None:
             if _looks_like_bill_html(direct.text):
-                logger.info("[%s] Live bill fetched via direct URL for %s", normalized_disco.upper(), mask_reference(normalized_ref))
+                logger.info(
+                    "pitc_fetch_complete",
+                    extra={
+                        "disco": normalized_disco,
+                        "ref": masked_ref,
+                        "status": "direct_success",
+                        "latency_ms": round((time.monotonic() - start_time) * 1000, 1),
+                    },
+                )
                 return direct.text
             if _is_invalid_reference_response(direct.text):
                 logger.info("[%s] Invalid reference reported by direct URL for %s", normalized_disco.upper(), mask_reference(normalized_ref))
@@ -302,9 +324,11 @@ def fetch_bill_html(ref_no: str, disco: str = "fesco") -> str:
 
         for ru_code in ("", "U", "R"):
             for attempt in range(1, CAPTCHA_MAX_ATTEMPTS + 1):
+                if remaining_budget() <= 0:
+                    raise PitcUnreachableError("PITC request budget exceeded")
                 home_response = session.get(
                     home_url,
-                    timeout=settings.fesco_timeout,
+                    timeout=request_timeout(),
                     allow_redirects=True,
                     verify=True,
                 )
@@ -326,7 +350,7 @@ def fetch_bill_html(ref_no: str, disco: str = "fesco") -> str:
                 if has_captcha:
                     captcha_seen = True
                     captcha_text = _solve_captcha(
-                        session, home_url, home_soup, settings.fesco_timeout
+                        session, home_url, home_soup, request_timeout()
                     )
                     if not captcha_text:
                         captcha_ocr_missing = True
@@ -348,7 +372,7 @@ def fetch_bill_html(ref_no: str, disco: str = "fesco") -> str:
                         "Origin": "https://bill.pitc.com.pk",
                         "Content-Type": "application/x-www-form-urlencoded",
                     },
-                    timeout=settings.fesco_timeout,
+                    timeout=request_timeout(),
                     allow_redirects=True,
                     verify=True,
                 )
@@ -358,11 +382,15 @@ def fetch_bill_html(ref_no: str, disco: str = "fesco") -> str:
 
                 if _looks_like_bill_html(html):
                     logger.info(
-                        "[%s] Live bill fetched for %s (ru=%s, attempt=%d)",
-                        normalized_disco.upper(),
-                        mask_reference(normalized_ref),
-                        ru_code or "U",
-                        attempt,
+                        "pitc_fetch_complete",
+                        extra={
+                            "disco": normalized_disco,
+                            "ref": masked_ref,
+                            "status": "form_success",
+                            "ru_code": ru_code or "U",
+                            "attempt": attempt,
+                            "latency_ms": round((time.monotonic() - start_time) * 1000, 1),
+                        },
                     )
                     return html
 
@@ -435,20 +463,39 @@ def fetch_bill_html(ref_no: str, disco: str = "fesco") -> str:
         )
         raise InvalidReferenceError("Reference number not found on PITC")
 
+    except PitcUnreachableError:
+        logger.warning(
+            "pitc_fetch_timeout",
+            extra={
+                "disco": normalized_disco,
+                "ref": masked_ref,
+                "status": "budget_exceeded",
+                "latency_ms": round((time.monotonic() - start_time) * 1000, 1),
+            },
+        )
+        raise
     except requests.exceptions.SSLError as e:
         logger.error(
-            "[%s] PITC SSL error for %s: %s",
-            normalized_disco.upper(),
-            mask_reference(normalized_ref),
-            e,
+            "pitc_ssl_error",
+            extra={
+                "disco": normalized_disco,
+                "ref": masked_ref,
+                "status": "ssl_error",
+                "error": type(e).__name__,
+                "latency_ms": round((time.monotonic() - start_time) * 1000, 1),
+            },
         )
         raise PitcUnreachableError("PITC SSL connection failed") from e
     except requests.exceptions.RequestException as e:
         logger.error(
-            "[%s] PITC unreachable for %s: %s",
-            normalized_disco.upper(),
-            mask_reference(normalized_ref),
-            e,
+            "pitc_unreachable",
+            extra={
+                "disco": normalized_disco,
+                "ref": masked_ref,
+                "status": "unreachable",
+                "error": type(e).__name__,
+                "latency_ms": round((time.monotonic() - start_time) * 1000, 1),
+            },
         )
         raise PitcUnreachableError("PITC server is unreachable") from e
 

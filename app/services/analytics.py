@@ -1,8 +1,7 @@
 import math
 import numbers
-import pandas as pd
 import numpy as np
-from datetime import datetime
+import pandas as pd
 
 
 _MONTH_NAMES = {
@@ -86,11 +85,12 @@ def analyze_bill_history(history: list) -> dict:
     # ============================================================
     # 2. TREND ANALYSIS (Linear Regression)
     # ============================================================
-    x = np.arange(len(units)).reshape(-1, 1)
+    x = np.arange(len(units))
     y = units.values
 
-    # Simple slope calculation
-    slope = float(np.polyfit(x.flatten(), y, 1)[0])
+    # Simple slope and intercept calculation
+    slope_raw, intercept = np.polyfit(x, y, 1)
+    slope = float(slope_raw)
 
     if slope > 5:
         trend = "increasing"
@@ -167,7 +167,7 @@ def analyze_bill_history(history: list) -> dict:
     # 8. NEXT MONTH PREDICTION (Simple Linear Trend)
     # ============================================================
     next_x = len(units)
-    next_prediction = float(np.polyfit(x.flatten(), y, 1)[0] * next_x + np.polyfit(x.flatten(), y, 1)[1])
+    next_prediction = float(slope_raw * next_x + intercept)
 
     # Confidence interval (rough)
     if std_units > 0:
