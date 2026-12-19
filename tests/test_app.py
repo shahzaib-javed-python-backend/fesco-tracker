@@ -1,11 +1,83 @@
+import os
+from copy import deepcopy
+from datetime import datetime
+
+# Force deterministic test settings before the app modules load.
+os.environ["DATABASE_URL"] = "sqlite://"
+os.environ["DEBUG"] = "False"
+os.environ["DEMO_MODE"] = "False"
+os.environ["PUBLIC_HISTORY_ENABLED"] = "False"
+os.environ["SECRET_KEY"] = "test-secret-key"
+os.environ["PUBLIC_BASE_URL"] = "https://example.test"
+os.environ["ALLOWED_ORIGINS"] = "http://localhost:8000,http://127.0.0.1:8000"
+
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
-from app.config import settings
+import app.database as database
+import app.main as main_module
+from app.config import (
+    DEFAULT_SECRET_KEY,
+    settings,
+    validate_production_settings,
+)
+from app.data import MOCK_BILLS
 from app.main import STATIC_DIR, app, root, validate_inputs
-from app.schemas import BillRequest
-from app.services.alert_engine import get_units_stats
+from app.models.search import SearchHistory
+from app.schemas import BillRequest, EmailAlertRequest
+from app.services.alert_engine import calculate_slab_savings, get_units_stats
+
+
+@pytest.fixture(autouse=True)
+def isolated_test_environment(tmp_path, monkeypatch):
+    """Use a temporary SQLite database and safe settings for every test."""
+    db_path = tmp_path / "test_fesco.db"
+    test_db_url = f"sqlite:///{db_path.as_posix()}"
+
+    test_engine = create_engine(
+        test_db_url,
+        connect_args={"check_same_thread": False},
+    )
+    TestSessionLocal = sessionmaker(
+        autocommit=False,
+        autoflush=False,
+        bind=test_engine,
+    )
+    database.Base.metadata.create_all(bind=test_engine)
+
+    monkeypatch.setattr(database, "engine", test_engine)
+    monkeypatch.setattr(database, "SessionLocal", TestSessionLocal)
+    monkeypatch.setattr(main_module, "SessionLocal", TestSessionLocal)
+    monkeypatch.setattr(main_module, "DEBUG", False)
+
+    monkeypatch.setattr(settings, "database_url", test_db_url)
+    monkeypatch.setattr(settings, "debug", False)
+    monkeypatch.setattr(settings, "demo_mode", False)
+    monkeypatch.setattr(settings, "public_history_enabled", False)
+    monkeypatch.setattr(settings, "secret_key", "test-secret-key")
+    monkeypatch.setattr(settings, "public_base_url", "https://example.test")
+
+    yield
+    test_engine.dispose()
+
+
+def _demo_bill(**overrides):
+    bill = deepcopy(MOCK_BILLS["19131331109052"])
+    bill.update(overrides)
+    return bill
+
+
+def _use_fake_bill(monkeypatch, bill):
+    monkeypatch.setattr(settings, "demo_mode", False)
+    monkeypatch.setattr(
+        main_module,
+        "get_bill_by_reference",
+        lambda ref_no, disco="fesco": deepcopy(bill),
+    )
 
 
 def test_validate_inputs_accepts_supported_disco():
@@ -20,6 +92,22 @@ def test_validate_inputs_rejects_non_14_digit_reference():
         validate_inputs("1234567890", "fesco")
 
     assert error.value.status_code == 400
+
+
+def test_validate_inputs_rejects_non_ascii_digits():
+    non_ascii_ref = "\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669\u0660\u0661\u0662\u0663\u0664"
+    assert len(non_ascii_ref) == 14
+
+    with pytest.raises(HTTPException) as error:
+        validate_inputs(non_ascii_ref, "fesco")
+
+    assert error.value.status_code == 400
+
+    with pytest.raises(ValidationError):
+        BillRequest(reference_no=non_ascii_ref, disco="fesco")
+
+    with pytest.raises(ValidationError):
+        EmailAlertRequest(email="user@example.com", ref_no=non_ascii_ref)
 
 
 def test_bill_request_matches_api_contract():
@@ -86,6 +174,37 @@ def test_security_headers_and_private_history_default():
     assert client.get("/db/cache-stats").status_code == 403
 
 
+def test_hsts_header_respects_forwarded_proto():
+    client = TestClient(app)
+    response = client.get("/health", headers={"x-forwarded-proto": "https"})
+
+    assert response.status_code == 200
+    assert response.headers["strict-transport-security"] == (
+        "max-age=31536000; includeSubDomains"
+    )
+
+
+def test_production_config_rejects_wildcard_origins():
+    with pytest.raises(RuntimeError):
+        validate_production_settings(False, ["*"], "strong-secret-key")
+
+    with pytest.raises(RuntimeError):
+        validate_production_settings(
+            False,
+            ["https://*.example.com"],
+            "strong-secret-key",
+        )
+
+
+def test_production_config_warns_for_default_secret_key():
+    with pytest.warns(RuntimeWarning):
+        validate_production_settings(
+            False,
+            ["https://example.com"],
+            DEFAULT_SECRET_KEY,
+        )
+
+
 def test_demo_bill_supports_analytics_and_ml(monkeypatch):
     monkeypatch.setattr(settings, "demo_mode", True)
     client = TestClient(app)
@@ -97,4 +216,225 @@ def test_demo_bill_supports_analytics_and_ml(monkeypatch):
     assert analytics.status_code == 200
     assert analytics.json()["summary"]["total_months"] >= 3
     assert ml_prediction.status_code == 200
-    assert ml_prediction.json()["training_rows"] >= 6
+    data = ml_prediction.json()
+    assert data["training_rows"] >= 6
+    assert data["best_model"] in {"linear", "ridge"}
+    assert "best_in_sample_r2" in data
+    assert "model_saved" not in data
+
+
+def test_ml_prediction_requires_six_history_records(monkeypatch):
+    bill = _demo_bill(history=_demo_bill()["history"][:5])
+    _use_fake_bill(monkeypatch, bill)
+    client = TestClient(app)
+
+    response = client.get("/ml-predict/12345678901234?disco=fesco")
+
+    assert response.status_code == 400
+    assert "6" in response.json()["detail"]
+
+
+def test_analytics_success_and_short_history(monkeypatch):
+    monkeypatch.setattr(settings, "demo_mode", True)
+    client = TestClient(app)
+
+    success = client.get("/analytics/12345678901231?disco=fesco")
+    assert success.status_code == 200
+    assert success.json()["summary"]["total_months"] >= 3
+
+    bill = _demo_bill(history=_demo_bill()["history"][:2])
+    _use_fake_bill(monkeypatch, bill)
+    short = client.get("/analytics/12345678901232?disco=fesco")
+    assert short.status_code == 400
+    assert "min 3" in short.json()["detail"]
+
+
+def test_analytics_rejects_malformed_history(monkeypatch):
+    history = deepcopy(_demo_bill()["history"][:3])
+    history[1]["units"] = "not-a-number"
+    bill = _demo_bill(history=history)
+    _use_fake_bill(monkeypatch, bill)
+    client = TestClient(app)
+
+    response = client.get("/analytics/12345678901233?disco=fesco")
+
+    assert response.status_code == 400
+    assert "valid number" in response.json()["detail"]
+
+
+def test_download_pdf_returns_valid_pdf(monkeypatch):
+    monkeypatch.setattr(settings, "demo_mode", True)
+    client = TestClient(app)
+    reference_no = "12345678901234"
+
+    response = client.get(f"/download-pdf/{reference_no}?disco=fesco")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/pdf")
+    assert f"fesco-bill-{reference_no}.pdf" in response.headers["content-disposition"]
+    assert response.content.startswith(b"%PDF")
+
+
+def test_alert_prediction_and_comparison_endpoints(monkeypatch):
+    monkeypatch.setattr(settings, "demo_mode", True)
+    client = TestClient(app)
+    reference_no = "12345678901234"
+
+    db = database.SessionLocal()
+    db.add(
+        SearchHistory(
+            reference_no=reference_no,
+            disco="fesco",
+            units=300,
+            grand_total=10000,
+            searched_at=datetime(2025, 8, 15),
+        )
+    )
+    db.commit()
+    db.close()
+
+    alert = client.get(f"/alert/{reference_no}?disco=fesco")
+    prediction = client.get(f"/predict/{reference_no}?disco=fesco")
+    comparison = client.get(f"/compare/{reference_no}?disco=fesco")
+
+    assert alert.status_code == 200
+    alert_data = alert.json()
+    assert alert_data["reference_no"] == reference_no
+    assert alert_data["status"] in {
+        "safe",
+        "warning",
+        "danger",
+        "critical",
+        "early_warning",
+    }
+    assert {"message", "color", "current_units"} <= set(alert_data)
+
+    assert prediction.status_code == 200
+    prediction_data = prediction.json()
+    assert {
+        "reference_no",
+        "current_units",
+        "days_passed",
+        "daily_average",
+        "predicted_units",
+    } <= set(prediction_data)
+
+    assert comparison.status_code == 200
+    comparison_data = comparison.json()
+    assert {
+        "current_month",
+        "current_units",
+        "last_year_month",
+        "last_year_units",
+        "change_percent",
+        "direction",
+        "message",
+        "color",
+    } <= set(comparison_data)
+
+
+@pytest.mark.parametrize("units", [1, 50, 100, 150, 243, 500, 10000])
+def test_savings_endpoint_handles_all_slab_ranges(monkeypatch, units):
+    bill = _demo_bill(current_units=units)
+    _use_fake_bill(monkeypatch, bill)
+    client = TestClient(app)
+
+    response = client.get("/savings/12345678901234?disco=fesco")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["reference_no"] == "19131331109052"
+    assert data["current_units"] == units
+    assert "type" in data
+    assert "current_slab" in data
+    assert "message" in data
+
+
+def test_slab_savings_directly_handles_previous_gaps():
+    assert calculate_slab_savings(50) is not None
+    assert calculate_slab_savings(150) is not None
+    assert calculate_slab_savings(10000) is not None
+
+
+def test_stats_keys_match_for_empty_and_non_empty_history(monkeypatch):
+    client = TestClient(app)
+    reference_no = "12345678901238"
+
+    empty = client.get(f"/stats/{reference_no}?disco=fesco")
+    assert empty.status_code == 200
+    empty_data = empty.json()
+    assert empty_data["total_months"] == 0
+
+    monkeypatch.setattr(settings, "demo_mode", True)
+    assert client.get(f"/bill/{reference_no}?disco=fesco").status_code == 200
+    non_empty = client.get(f"/stats/{reference_no}?disco=fesco")
+
+    assert non_empty.status_code == 200
+    non_empty_data = non_empty.json()
+    assert set(empty_data) == set(non_empty_data)
+    assert {
+        "average_units",
+        "max_units",
+        "min_units",
+        "total_months",
+        "total_units",
+    } == set(empty_data)
+    assert non_empty_data["total_months"] >= 1
+
+
+def test_parse_bill_html_ignores_urdu_labels_for_dates_and_bill_month():
+    from app.services.fesco_client import parse_bill_html
+
+    html = """
+    <html><body>
+      <div class="label-row">
+        <span class="en-lbl">REFERENCE NO</span><span class="ur-lbl">حوالہ نمبر</span>
+      </div>
+      <div class="val-space val-space--ref-no">19 13133 1109061</div>
+      <div class="right-panel-box">
+        <div class="right-section-cell">
+          <div class="right-panel-label-row">
+            <span class="right-panel-en">BILL MONTH</span>
+            <span class="ur-lbl">مہینہ بل</span>
+          </div>
+          <div class="right-main-val">NOV 26</div>
+        </div>
+        <div class="right-grid-2col">
+          <div class="right-grid-cell">
+            <span class="right-panel-en right-panel-en--block">READING DATE</span>
+            <span class="ur-lbl right-panel-ur--block">تاریخ ریڈنگ</span>
+            <span class="right-panel-date-val">27 NOV 26</span>
+          </div>
+          <div class="right-grid-cell">
+            <span class="right-panel-en right-panel-en--block">ISSUE DATE</span>
+            <span class="ur-lbl right-panel-ur--block">تاریخ اجراء</span>
+            <span class="right-panel-date-val">29 NOV 26</span>
+          </div>
+        </div>
+        <div class="right-section-cell right-section-cell--due">
+          <div class="right-panel-label-row">
+            <span class="right-panel-en right-panel-en--due">&#9888; DUE DATE</span>
+            <span class="ur-lbl">مقررہ تاریخ</span>
+          </div>
+          <div class="right-main-val right-main-val--due">09 DEC 26</div>
+        </div>
+      </div>
+      <div class="payable-card">
+        <div class="payable-card-copy">
+          <span class="payable-card-title">PAYABLE WITHIN</span>
+          <span class="payable-card-title">DUE DATE</span>
+          <span class="ur-lbl payable-card-urdu">مقررہ تاریخ تک واجب الادا</span>
+        </div>
+        <div class="payable-card-amount">3077</div>
+      </div>
+    </body></html>
+    """
+
+    bill = parse_bill_html(html)
+
+    assert bill is not None
+    assert bill["reference_no"] == "19131331109061"
+    assert bill["bill_month"] == "NOV 26"
+    assert bill["reading_date"] == "27 NOV 26"
+    assert bill["issue_date"] == "29 NOV 26"
+    assert bill["due_date"] == "09 DEC 26"

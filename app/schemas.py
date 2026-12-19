@@ -11,8 +11,8 @@ class BillRequest(BaseModel):
     @field_validator("reference_no")
     @classmethod
     def validate_reference_no(cls, v: str) -> str:
-        # Sirf digits allowed
-        if not re.match(r"^\d{14}$", v):
+        # Sirf ASCII digits allowed
+        if not re.match(r"^[0-9]{14}$", v, flags=re.ASCII):
             raise ValueError("Reference number must be exactly 14 digits")
         return v
 
@@ -31,6 +31,13 @@ class EmailAlertRequest(BaseModel):
     """Email alert request."""
     email: str = Field(..., min_length=5, max_length=100)
     ref_no: str = Field(..., min_length=14, max_length=14)
+
+    @field_validator("ref_no")
+    @classmethod
+    def validate_ref_no(cls, v: str) -> str:
+        if not re.match(r"^[0-9]{14}$", v, flags=re.ASCII):
+            raise ValueError("Reference number must be exactly 14 digits")
+        return v
 
     @field_validator("email")
     @classmethod

@@ -1,4 +1,42 @@
+import warnings
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+DEFAULT_SECRET_KEY = "change-me-in-production"
+
+
+def mask_reference(ref_no: str | None) -> str:
+    """Mask a reference number so logs never show all digits."""
+    if not ref_no:
+        return "****"
+    text = str(ref_no)
+    if len(text) <= 6:
+        return "*" * len(text)
+    return f"{text[:4]}****{text[-2:]}"
+
+
+def validate_production_settings(
+    debug: bool,
+    allowed_origins: list[str],
+    secret_key: str,
+) -> None:
+    """Reject unsafe production settings at startup."""
+    if debug:
+        return
+
+    if any("*" in origin for origin in allowed_origins):
+        raise RuntimeError(
+            "ALLOWED_ORIGINS must not contain wildcard '*' when DEBUG=False"
+        )
+
+    if not secret_key or secret_key == DEFAULT_SECRET_KEY:
+        warnings.warn(
+            "SECRET_KEY is using the default value. "
+            "Set a strong SECRET_KEY in production.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
 
 
 class Settings(BaseSettings):
@@ -16,7 +54,7 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./fesco_tracker.db"
     
     # JWT (future use)
-    secret_key: str = "change-me-in-production"
+    secret_key: str = DEFAULT_SECRET_KEY
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
     

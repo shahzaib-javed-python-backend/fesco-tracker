@@ -12,16 +12,25 @@ from starlette.middleware.base import BaseHTTPMiddleware
 import json
 import os
 import re
-import socket
 import csv
 import io
 from pathlib import Path
 from dotenv import load_dotenv
 
 from app.database import init_db, get_db, SessionLocal
-from app.config import settings
+from app.config import (
+    mask_reference,
+    settings,
+    validate_production_settings,
+)
 from app.models.search import SearchHistory, CachedBill
 from app.data import get_bill_by_reference
+from app.services.fesco_client import (
+    InvalidReferenceError,
+    PitcCaptchaError,
+    PitcParseError,
+    PitcUnreachableError,
+)
 from app.models import BillResponse, AlertResponse
 from app.services.alert_engine import (
     check_unit_alert,
@@ -43,23 +52,13 @@ load_dotenv()
 
 DEBUG = os.getenv("DEBUG", "False").lower() == "true"
 
-
-def _is_local() -> bool:
-    """Detect if running locally (development)."""
-    if DEBUG:
-        return True
-    hostname = socket.gethostname().lower()
-    local_hosts = ("localhost", "127.0.0.1", "::1")
-    return hostname in local_hosts or hostname.startswith("desktop") or hostname.startswith("laptop")
-
-
-IS_LOCAL = DEBUG
-
 ALLOWED_ORIGINS = os.getenv(
     "ALLOWED_ORIGINS",
     "http://localhost:8000,http://127.0.0.1:8000"
 ).split(",")
 ALLOWED_ORIGINS = [origin.strip() for origin in ALLOWED_ORIGINS if origin.strip()]
+
+validate_production_settings(DEBUG, ALLOWED_ORIGINS, settings.secret_key)
 
 
 # ============================================================
@@ -98,7 +97,9 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             "img-src 'self' data:; connect-src 'self'; "
             "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
         )
-        if request.url.scheme == "https" and not DEBUG:
+        forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+        is_https = request.url.scheme == "https" or forwarded_proto == "https"
+        if is_https and not DEBUG:
             response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         return response
 
@@ -134,7 +135,7 @@ def require_public_history() -> None:
 
 def validate_inputs(ref_no: str, disco: str = "fesco") -> tuple:
     """Validate reference number and disco."""
-    if not ref_no or not re.match(r"^\d{14}$", ref_no):
+    if not ref_no or not re.match(r"^[0-9]{14}$", ref_no, flags=re.ASCII):
         raise HTTPException(
             status_code=400,
             detail="Invalid reference number — exactly 14 digits required"
@@ -183,11 +184,20 @@ def get_bill_data(db: Session, ref_no: str, disco: str) -> dict:
         if age < timedelta(minutes=settings.cache_ttl_minutes) and (
             settings.demo_mode or not cached_bill.get("is_demo", False)
         ):
-            print(f"[CACHE] ✅ Fast Hit for {ref_no}")
+            print(f"[CACHE] ✅ Fast Hit for {mask_reference(ref_no)}")
             return cached_bill
 
-    print(f"[CACHE] ❌ Miss for {ref_no} — Fetching from FESCO...")
-    bill = get_bill_by_reference(ref_no, disco=disco)
+    print(f"[CACHE] ❌ Miss for {mask_reference(ref_no)} — Fetching from FESCO...")
+    try:
+        bill = get_bill_by_reference(ref_no, disco=disco)
+    except PitcUnreachableError:
+        raise HTTPException(status_code=503, detail="PITC server se connection nahi ho raha")
+    except PitcCaptchaError:
+        raise HTTPException(status_code=503, detail="PITC CAPTCHA maang raha hai — live bill abhi fetch nahi ho sakta")
+    except PitcParseError:
+        raise HTTPException(status_code=502, detail="PITC bill page parse nahi ho saka")
+    except InvalidReferenceError:
+        raise HTTPException(status_code=404, detail="Reference number nahi mila")
     if not bill:
         raise HTTPException(status_code=404, detail="Reference number nahi mila")
 
@@ -419,8 +429,6 @@ def get_history(request: Request, ref_no: str, disco: str = "fesco", db: Session
 def get_stats(request: Request, ref_no: str, disco: str = "fesco", db: Session = Depends(get_db)):
     ref_no, disco = validate_inputs(ref_no, disco)
     history = get_history_from_db(db, ref_no, disco)
-    if not history:
-        return {"avg": 0, "max": 0, "min": 0, "months": 0}
     return get_units_stats(history)
 
 

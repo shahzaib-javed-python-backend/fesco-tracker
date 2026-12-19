@@ -1,5 +1,10 @@
-from app.services.fesco_client import fetch_bill_html, parse_bill_html
-from app.config import settings
+from app.services.fesco_client import (
+    PitcClientError,
+    PitcParseError,
+    fetch_bill_html,
+    parse_bill_html,
+)
+from app.config import mask_reference, settings
 from copy import deepcopy
 
 
@@ -89,10 +94,17 @@ def get_bill_by_reference(ref_no: str, disco: str = "fesco") -> dict | None:
         })
         return demo_bill
 
-    print(f"[DATA] Fetching live bill from {disco.upper()} for {ref_no}...")
+    print(f"[DATA] Fetching live bill from {disco.upper()} for {mask_reference(ref_no)}...")
 
     # Try live fetch
-    html = fetch_bill_html(ref_no, disco=disco)
+    try:
+        html = fetch_bill_html(ref_no, disco=disco)
+    except PitcClientError as e:
+        print(f"[DATA] Live fetch error: {e}")
+        if settings.debug:
+            print("[DATA] ⚠️ Live fetch fail — debug mock data use kar rahe hain")
+            return MOCK_BILLS.get(ref_no)
+        raise
 
     if html:
         data = parse_bill_html(html)
@@ -102,6 +114,11 @@ def get_bill_by_reference(ref_no: str, disco: str = "fesco") -> dict | None:
             
             print(f"[DATA] ✅ Live data mila — Units: {data['current_units']}")
             return data
+
+        if settings.debug:
+            print(f"[DATA] ⚠️ Live parse fail — debug mock data use kar rahe hain")
+            return MOCK_BILLS.get(ref_no)
+        raise PitcParseError("PITC bill page parse nahi ho saka")
 
     if settings.debug:
         print(f"[DATA] ⚠️ Live fetch fail — debug mock data use kar rahe hain")

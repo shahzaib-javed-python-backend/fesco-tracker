@@ -839,7 +839,7 @@
                 saved_error: "Enter a valid reference number first",
                 already_saved: "This meter is already saved",
                 best_model: "Best Model",
-                r2_score: "R² Score",
+                r2_score: "In-sample R²",
                 models_compared: "📊 Models Compared",
                 next_month_pred: "Next Month",
                 prediction_label: "Prediction",
@@ -906,7 +906,7 @@
                 saved_error: "پہلے درست حوالہ نمبر درج کریں",
                 already_saved: "یہ میٹر پہلے سے محفوظ ہے",
                 best_model: "بہترین ماڈل",
-                r2_score: "R² سکور",
+                r2_score: "R² سکور (in-sample)",
                 models_compared: "📊 ماڈلز کا موازنہ",
                 next_month_pred: "اگلے مہینے کی",
                 prediction_label: "پیشن گوئی",
@@ -1459,7 +1459,7 @@
                         </div>
                         <div style="text-align: right;">
                             <div style="font-size: 0.85em; color: var(--text-secondary); text-transform: uppercase;">${t('r2_score')}</div>
-                            <div style="font-size: 1.6em; font-weight: 700; color: #11998e;">${(ml.best_r2_score * 100).toFixed(1)}%</div>
+                            <div style="font-size: 1.6em; font-weight: 700; color: #11998e;">${(ml.best_in_sample_r2 * 100).toFixed(1)}%</div>
                         </div>
                     </div>
                     
@@ -1472,8 +1472,8 @@
                                     ${name === ml.best_model ? '<span style="color: #11998e; font-size: 0.85em; margin-left: 8px; font-weight: 600;">🏆 Best</span>' : ''}
                                 </div>
                                 <div style="display: flex; gap: 15px; font-size: 0.9em;">
-                                    <span style="color: var(--text-secondary);">R²: <strong style="color: var(--text-primary);">${(data.r2_score * 100).toFixed(1)}%</strong></span>
-                                    <span style="color: var(--text-secondary);">MAE: <strong style="color: var(--text-primary);">${data.mae}</strong></span>
+                                    <span style="color: var(--text-secondary);">R²: <strong style="color: var(--text-primary);">${(data.in_sample_r2 * 100).toFixed(1)}%</strong></span>
+                                    <span style="color: var(--text-secondary);">MAE: <strong style="color: var(--text-primary);">${data.in_sample_mae}</strong></span>
                                 </div>
                             </div>
                         `).join('')}
@@ -1486,7 +1486,7 @@
                     </div>
                     
                     <div style="margin-top: 12px; font-size: 0.85em; color: var(--text-secondary); text-align: center;">
-                        ${t('trained_on')} ${ml.training_rows} ${t('months_text')} · ${t('model_saved_as')} ${ml.model_saved.split('\\').pop().split('/').pop()}
+                        ${t('trained_on')} ${ml.training_rows} ${t('months_text')}
                     </div>
                 </div>
             ` : '<div class="card"><p>ML Prediction not available</p></div>';

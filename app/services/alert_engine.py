@@ -188,15 +188,23 @@ def calculate_slab_savings(current_units: int) -> dict:
         {"name": "Slab 5", "min": 401, "max": 9999, "rate": 48.0},
     ]
 
-    # Current slab dhundo
-    current_slab_idx = None
-    for i, slab in enumerate(slabs):
-        if slab["min"] <= current_units <= slab["max"]:
-            current_slab_idx = i
-            break
+    if current_units <= 0:
+        return {
+            "type": "none",
+            "current_slab": "No usage",
+            "message": "Units 0 hain. Slab savings ka koi hint nahi.",
+            "color": "green",
+        }
 
-    if current_slab_idx is None:
-        return None
+    # Current slab dhundo (sab positive units cover hote hain)
+    if current_units >= slabs[-1]["min"]:
+        current_slab_idx = len(slabs) - 1
+    else:
+        current_slab_idx = None
+        for i, slab in enumerate(slabs):
+            if slab["min"] <= current_units <= slab["max"]:
+                current_slab_idx = i
+                break
 
     current_slab = slabs[current_slab_idx]
 
@@ -247,4 +255,21 @@ def calculate_slab_savings(current_units: int) -> dict:
                 "type": "hint",
                 "current_slab": current_slab["name"],
                 "threshold": prev_slab["max"],
+                "units_over": units_over,
+                "message": f"Aap {current_slab['name']} mein hain, {prev_slab['max']} units se {units_over} units upar. Ye units har ek Rs {prev_rate_diff:.0f} zyada mehngay hain; kam karein to ~Rs {int(extra_cost)} bachat ho sakti hai.",
+                "savings_rs": int(extra_cost),
+                "color": "orange",
             }
+
+    message = f"Aap {current_slab['name']} mein hain. {next_slab['name']} {threshold + 1} units se shuru hota hai."
+    if units_to_go > 0:
+        message += f" Agle slab tak {units_to_go} units baaki hain."
+
+    return {
+        "type": "info",
+        "current_slab": current_slab["name"],
+        "threshold": threshold,
+        "units_to_go": units_to_go,
+        "message": message,
+        "color": "blue",
+    }

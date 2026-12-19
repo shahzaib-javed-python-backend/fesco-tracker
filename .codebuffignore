@@ -1,0 +1,7 @@
+@"
+.env
+fesco_tracker.db
+fesco_tracker_backup.db
+venv/
+models_cache/
+"@ | Out-File -FilePath .codebuffignore -Encoding utf8

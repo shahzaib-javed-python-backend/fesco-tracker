@@ -3,14 +3,11 @@ import pandas as pd
 from sklearn.linear_model import LinearRegression, Ridge
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import r2_score, mean_absolute_error
-import joblib
 from datetime import datetime, timezone
-from pathlib import Path
 
 
-# Model save path
-MODEL_DIR = Path(__file__).resolve().parents[2] / "models_cache"
-MODEL_DIR.mkdir(exist_ok=True)
+# Trend models are preferred for next-month extrapolation.
+_TREND_MODELS = ("linear", "ridge")
 
 
 def _prepare_features(history: list) -> pd.DataFrame:
@@ -44,9 +41,10 @@ def _prepare_features(history: list) -> pd.DataFrame:
 def _train_models(df: pd.DataFrame) -> dict:
     """
     3 models train karo — saara data training ke liye use karo.
-    R² score training data pe calculate hoga.
+    Metrics training data pe calculate hote hain (in-sample).
+    Random Forest comparison ke liye rehta hai, lekin best model
+    Linear/Ridge mein se hi chuna jata hai.
     """
-    # Sirf 3 features — no leakage
     feature_cols = ["time_idx", "month_num", "is_summer"]
 
     X = df[feature_cols].values
@@ -76,22 +74,26 @@ def _train_models(df: pd.DataFrame) -> dict:
             # Saara data pe train karo
             model.fit(X, y)
 
-            # Training data pe predict karo (R² ke liye)
+            # Training data pe predict karo (in-sample metrics)
             y_pred = model.predict(X)
-            r2 = r2_score(y, y_pred)
-            mae = mean_absolute_error(y, y_pred)
+            r2 = float(r2_score(y, y_pred))
+            mae = float(mean_absolute_error(y, y_pred))
 
             results[name] = {
-                "r2_score": round(r2, 3),
-                "mae": round(mae, 2),
+                "in_sample_r2": round(r2, 3) if np.isfinite(r2) else None,
+                "in_sample_mae": round(mae, 2) if np.isfinite(mae) else None,
             }
 
-            if r2 > best_score:
+            # Sirf trend models best model ban sakte hain.
+            if name in _TREND_MODELS and np.isfinite(r2) and r2 > best_score:
                 best_score = r2
                 best_model = model
                 best_name = name
         except Exception as e:
             results[name] = {"error": str(e)}
+
+    if best_model is None:
+        return {"error": "Model training fail ho gayi"}
 
     return {
         "models": results,
@@ -144,9 +146,10 @@ def _predict_next_month(df: pd.DataFrame, model, feature_cols: list) -> dict:
     }
 
 
-def predict_with_ml(history: list, ref_no: str) -> dict:
+def predict_with_ml(history: list, ref_no: str | None = None) -> dict:
     """
-    ML-based next month prediction.
+    ML-based next month prediction. No model file is written to disk.
+    R² and MAE are in-sample (training data) metrics.
     """
     if not history or len(history) < 6:
         return {"error": "ML prediction ke liye kam se kam 6 months chahiye"}
@@ -167,17 +170,13 @@ def predict_with_ml(history: list, ref_no: str) -> dict:
             training["feature_cols"],
         )
 
-        # Model save karo
-        model_path = MODEL_DIR / f"{ref_no}_model.pkl"
-        joblib.dump(training["best_model_obj"], model_path)
-
         return {
             "models_compared": training["models"],
             "best_model": training["best_model"],
-            "best_r2_score": round(training["best_score"], 3),
+            "best_in_sample_r2": round(training["best_score"], 3),
+            "metric_type": "in_sample",
             "training_rows": len(training["df_clean"]),
             "prediction": prediction,
-            "model_saved": str(model_path),
             "generated_at": datetime.now(timezone.utc).isoformat(),
         }
 

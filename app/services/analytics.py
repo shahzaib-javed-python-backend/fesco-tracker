@@ -1,6 +1,39 @@
+import math
+import numbers
 import pandas as pd
 import numpy as np
 from datetime import datetime
+
+
+_MONTH_NAMES = {
+    "jan", "feb", "mar", "apr", "may", "jun",
+    "jul", "aug", "sep", "oct", "nov", "dec",
+}
+
+
+def _validate_history(history: list) -> str | None:
+    """Return an error message when a history record is malformed."""
+    for index, entry in enumerate(history, start=1):
+        if not isinstance(entry, dict):
+            return f"History record {index} valid object nahi hai"
+
+        month = entry.get("month")
+        if not isinstance(month, str):
+            return f"History record {index} mein valid month nahi hai"
+
+        month_part = month[:3].lower()
+        year_part = month[3:]
+        if month_part not in _MONTH_NAMES or len(year_part) != 2 or not year_part.isdigit():
+            return f"History record {index} ka month format valid nahi hai"
+
+        for field in ("units", "bill"):
+            value = entry.get(field)
+            if isinstance(value, bool) or not isinstance(value, numbers.Real):
+                return f"History record {index} mein {field} valid number nahi hai"
+            if not math.isfinite(float(value)) or value < 0:
+                return f"History record {index} mein {field} valid number nahi hai"
+
+    return None
 
 
 def analyze_bill_history(history: list) -> dict:
@@ -13,8 +46,12 @@ def analyze_bill_history(history: list) -> dict:
     Returns:
         Analysis results as dict.
     """
-    if not history or len(history) < 3:
+    if not isinstance(history, list) or len(history) < 3:
         return {"error": "Analysis ke liye kaafi data nahi hai (min 3 months)"}
+
+    validation_error = _validate_history(history)
+    if validation_error:
+        return {"error": validation_error}
 
     # DataFrame banao
     df = pd.DataFrame(history)
@@ -79,7 +116,7 @@ def analyze_bill_history(history: list) -> dict:
     # ============================================================
     # Month-over-month (last vs previous)
     mom_growth = None
-    if len(units) >= 2:
+    if len(units) >= 2 and units.iloc[-2] != 0:
         mom_growth = float(((units.iloc[-1] - units.iloc[-2]) / units.iloc[-2]) * 100)
 
     # Year-over-year (last vs same month last year)
