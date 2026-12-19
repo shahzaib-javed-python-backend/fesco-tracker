@@ -621,6 +621,14 @@
         .faq-section details { background: var(--surface); border: 1px solid var(--line); border-radius: 7px; margin-bottom: 9px; padding: 0 18px; box-shadow: var(--shadow-card); }
         .faq-section summary { cursor: pointer; color: var(--ink); font-weight: 700; padding: 16px 0; list-style-position: inside; }
         .faq-section details p { color: var(--muted); font-size: 0.9rem; line-height: 1.65; padding: 0 0 16px 24px; }
+        /* Light mode: keep text readable on dark panels inside result cards. */
+        body:not(.dark) .seasonal-panel,
+        body:not(.dark) .seasonal-panel .seasonal-title { color: #f5f8fc; }
+        body:not(.dark) .seasonal-panel .seasonal-label { color: rgba(255, 255, 255, 0.78) !important; }
+        body:not(.dark) .model-row-dark,
+        body:not(.dark) .model-row-dark strong { color: #f5f8fc; }
+        body:not(.dark) .model-row-dark .model-metric-label { color: rgba(255, 255, 255, 0.78) !important; }
+        body:not(.dark) .model-row-dark .model-metric-value { color: #ffffff !important; }
     </style>
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 </head>
@@ -1411,12 +1419,12 @@
                     </div>
                     
                     ${analytics.seasonal.ratio ? `
-                    <div style="margin-top: 20px; padding: 15px; background: var(--stat-bg); border-radius: 10px; border: 1px solid var(--border-color);">
-                        <div style="font-weight: 700; margin-bottom: 10px;">🌡️ Seasonal Pattern</div>
+                    <div class="seasonal-panel" style="margin-top: 20px; padding: 15px; background: var(--stat-bg); border-radius: 10px; border: 1px solid var(--border-color);">
+                        <div class="seasonal-title" style="font-weight: 700; margin-bottom: 10px;">🌡️ Seasonal Pattern</div>
                         <div style="display: flex; gap: 20px; flex-wrap: wrap;">
-                            <div><div style="font-size: 0.85em; color: var(--text-secondary);">SUMMER AVG</div><div style="font-size: 1.3em; font-weight: 700; color: #eb3349;">${analytics.seasonal.summer_avg} units</div></div>
-                            <div><div style="font-size: 0.85em; color: var(--text-secondary);">WINTER AVG</div><div style="font-size: 1.3em; font-weight: 700; color: #11998e;">${analytics.seasonal.winter_avg} units</div></div>
-                            <div><div style="font-size: 0.85em; color: var(--text-secondary);">RATIO</div><div style="font-size: 1.3em; font-weight: 700; color: #f2994a;">${analytics.seasonal.ratio}x</div></div>
+                            <div><div class="seasonal-label" style="font-size: 0.85em; color: var(--text-secondary);">SUMMER AVG</div><div style="font-size: 1.3em; font-weight: 700; color: #eb3349;">${analytics.seasonal.summer_avg} units</div></div>
+                            <div><div class="seasonal-label" style="font-size: 0.85em; color: var(--text-secondary);">WINTER AVG</div><div style="font-size: 1.3em; font-weight: 700; color: #11998e;">${analytics.seasonal.winter_avg} units</div></div>
+                            <div><div class="seasonal-label" style="font-size: 0.85em; color: var(--text-secondary);">RATIO</div><div style="font-size: 1.3em; font-weight: 700; color: #f2994a;">${analytics.seasonal.ratio}x</div></div>
                         </div>
                     </div>
                     ` : ''}
@@ -1466,14 +1474,14 @@
                     <div style="margin-bottom: 15px;">
                         <div style="font-weight: 700; margin-bottom: 10px;">${t('models_compared')}</div>
                         ${Object.entries(ml.models_compared).map(([name, data]) => `
-                            <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; background: ${name === ml.best_model ? 'rgba(17, 153, 142, 0.1)' : 'var(--stat-bg)'}; border-radius: 8px; margin-bottom: 6px; ${name === ml.best_model ? 'border: 1px solid #11998e;' : 'border: 1px solid var(--border-color);'}">
+                            <div class="${name === ml.best_model ? 'model-row-best' : 'model-row-dark'}" style="display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; background: ${name === ml.best_model ? 'rgba(17, 153, 142, 0.1)' : 'var(--stat-bg)'}; border-radius: 8px; margin-bottom: 6px; ${name === ml.best_model ? 'border: 1px solid #11998e;' : 'border: 1px solid var(--border-color);'}">
                                 <div>
                                     <strong>${name.replace('_', ' ')}</strong>
                                     ${name === ml.best_model ? '<span style="color: #11998e; font-size: 0.85em; margin-left: 8px; font-weight: 600;">🏆 Best</span>' : ''}
                                 </div>
                                 <div style="display: flex; gap: 15px; font-size: 0.9em;">
-                                    <span style="color: var(--text-secondary);">R²: <strong style="color: var(--text-primary);">${(data.in_sample_r2 * 100).toFixed(1)}%</strong></span>
-                                    <span style="color: var(--text-secondary);">MAE: <strong style="color: var(--text-primary);">${data.in_sample_mae}</strong></span>
+                                    <span class="model-metric-label" style="color: var(--text-secondary);">R²: <strong class="model-metric-value" style="color: var(--text-primary);">${(data.in_sample_r2 * 100).toFixed(1)}%</strong></span>
+                                    <span class="model-metric-label" style="color: var(--text-secondary);">MAE: <strong class="model-metric-value" style="color: var(--text-primary);">${data.in_sample_mae}</strong></span>
                                 </div>
                             </div>
                         `).join('')}

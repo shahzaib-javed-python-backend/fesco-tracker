@@ -172,6 +172,11 @@ def compare_with_last_year(history: list, current_units: int, current_month: str
         "color": color,
     }
 
+def _units_label(count: int) -> str:
+    """Return '1 unit' for one, 'N units' otherwise."""
+    return f"{count} unit" if count == 1 else f"{count} units"
+
+
 def calculate_slab_savings(current_units: int) -> dict:
     """
     Current units ke hisaab se slab savings ka hint deta hai.
@@ -238,7 +243,7 @@ def calculate_slab_savings(current_units: int) -> dict:
             "current_slab": current_slab["name"],
             "threshold": threshold,
             "units_to_go": units_to_go,
-            "message": f"⚠️ Aap {threshold} units se sirf {units_to_go} door hain! Agar {units_to_go} units zyada use kiye to aap {next_slab['name']} mein chale jayenge — har extra unit Rs {rate_diff:.0f} zyada mehnga hoga. {units_to_go} units kam karein to ~Rs {int(potential_extra_cost)} bachayein.",
+            "message": f"⚠️ Aap {_units_label(threshold)} se sirf {_units_label(units_to_go)} door hain! Agar {_units_label(units_to_go)} zyada use kiye to aap {next_slab['name']} mein chale jayenge — har extra unit Rs {rate_diff:.0f} zyada mehnga hoga. {_units_label(units_to_go)} kam karein to ~Rs {int(potential_extra_cost)} bachayein.",
             "savings_rs": int(potential_extra_cost),
             "color": "orange",
         }
@@ -256,14 +261,14 @@ def calculate_slab_savings(current_units: int) -> dict:
                 "current_slab": current_slab["name"],
                 "threshold": prev_slab["max"],
                 "units_over": units_over,
-                "message": f"Aap {current_slab['name']} mein hain, {prev_slab['max']} units se {units_over} units upar. Ye units har ek Rs {prev_rate_diff:.0f} zyada mehngay hain; kam karein to ~Rs {int(extra_cost)} bachat ho sakti hai.",
+                "message": f"Aap {current_slab['name']} mein hain, {_units_label(prev_slab['max'])} se {_units_label(units_over)} upar. Ye units har ek Rs {prev_rate_diff:.0f} zyada mehngay hain; kam karein to ~Rs {int(extra_cost)} bachat ho sakti hai.",
                 "savings_rs": int(extra_cost),
                 "color": "orange",
             }
 
-    message = f"Aap {current_slab['name']} mein hain. {next_slab['name']} {threshold + 1} units se shuru hota hai."
+    message = f"Aap {current_slab['name']} mein hain. {next_slab['name']} {_units_label(threshold + 1)} se shuru hota hai."
     if units_to_go > 0:
-        message += f" Agle slab tak {units_to_go} units baaki hain."
+        message += f" Agle slab tak {_units_label(units_to_go)} baaki hain."
 
     return {
         "type": "info",

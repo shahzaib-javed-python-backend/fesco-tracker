@@ -536,7 +536,7 @@ def get_ml_prediction(request: Request, ref_no: str, disco: str = "fesco", db: S
     bill = get_bill_data(db, ref_no, disco)
     history = bill.get("history") or get_history_from_db(db, ref_no, disco)
 
-    result = predict_with_ml(history, ref_no)
+    result = predict_with_ml(history, ref_no, bill_month=bill.get("bill_month"))
     if "error" in result:
         raise HTTPException(status_code=400, detail=result["error"])
 

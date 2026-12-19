@@ -438,3 +438,70 @@ def test_parse_bill_html_ignores_urdu_labels_for_dates_and_bill_month():
     assert bill["reading_date"] == "27 NOV 26"
     assert bill["issue_date"] == "29 NOV 26"
     assert bill["due_date"] == "09 DEC 26"
+
+
+def test_ml_prediction_captures_pakistani_seasonal_pattern():
+    from app.services.ml_predictor import predict_with_ml
+
+    month_names = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]
+    seasonal_units = {
+        1: 150, 2: 160, 3: 220, 4: 300, 5: 600, 6: 800,
+        7: 850, 8: 800, 9: 650, 10: 400, 11: 200, 12: 150,
+    }
+
+    def make_history(start_year, start_month):
+        history = []
+        year, month = start_year, start_month
+        for _ in range(12):
+            history.append({
+                "month": f"{month_names[month - 1]}{str(year)[2:]}",
+                "units": seasonal_units[month],
+            })
+            month += 1
+            if month > 12:
+                month = 1
+                year += 1
+        return history
+
+    # Aug 2024 .. Jul 2025 -> next month is Aug 2025 (peak summer).
+    summer = predict_with_ml(make_history(2024, 8))
+    # Feb 2024 .. Jan 2025 -> next month is Feb 2025 (winter low).
+    winter = predict_with_ml(make_history(2024, 2))
+
+    assert "error" not in summer and "error" not in winter
+    assert summer["prediction"]["next_month_name"] == "Aug"
+    assert summer["prediction"]["season_context"] == "Peak Summer"
+    assert summer["prediction"]["same_month_last_year"] == 800
+    assert winter["prediction"]["next_month_name"] == "Feb"
+    assert winter["prediction"]["season_context"] == "Winter Low"
+    assert winter["prediction"]["same_month_last_year"] == 160
+
+    summer_units = summer["prediction"]["predicted_units"]
+    winter_units = winter["prediction"]["predicted_units"]
+    assert summer_units > 600
+    assert winter_units < 300
+    assert summer_units > winter_units
+
+    # Next-month label must follow the current bill month (NOV 26 -> Dec).
+    from_bill = predict_with_ml(make_history(2024, 8), bill_month="NOV 26")
+    assert from_bill["prediction"]["next_month_name"] == "Dec"
+    assert from_bill["prediction"]["next_month_num"] == 12
+
+    # Existing keys stay present.
+    assert {
+        "models_compared",
+        "best_model",
+        "best_in_sample_r2",
+        "training_rows",
+        "prediction",
+        "generated_at",
+    } <= set(summer)
+    assert {
+        "predicted_units",
+        "confidence_interval",
+        "next_month_num",
+        "next_month_name",
+    } <= set(summer["prediction"])
