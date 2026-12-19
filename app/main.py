@@ -1,15 +1,18 @@
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
+import logging
 import os
+import re
 from dotenv import load_dotenv
 
 from app.database import init_db, get_db, SessionLocal  # noqa: F401
-from app.config import settings, validate_production_settings
+from app.config import mask_reference, settings, validate_production_settings
 from app.data import get_bill_by_reference  # noqa: F401
 from app.dependencies import (
     STATIC_DIR,
@@ -92,6 +95,36 @@ app.add_middleware(
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
+
+
+# ============================================================
+# GLOBAL ERROR HANDLER
+# ============================================================
+
+logger = logging.getLogger(__name__)
+_REFERENCE_RE = re.compile(r"\d{14}")
+
+
+def _mask_references_in_text(value: str) -> str:
+    return _REFERENCE_RE.sub(lambda m: mask_reference(m.group(0)), str(value or ""))
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    """Log unexpected errors safely and return a structured JSON response."""
+    safe_path = _mask_references_in_text(request.url.path)
+    safe_error = _mask_references_in_text(str(exc))
+    logger.error(
+        "Unhandled error on %s %s (%s): %s",
+        request.method,
+        safe_path,
+        type(exc).__name__,
+        safe_error,
+    )
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error"},
+    )
 
 
 # ============================================================

@@ -1,5 +1,6 @@
 import logging
 import re
+import threading
 from urllib.parse import urljoin
 
 import requests
@@ -21,7 +22,9 @@ CAPTCHA_IMAGE_HEADERS = {
 }
 
 _ocr_reader = None
+_ocr_lock = threading.Lock()
 
+# All 10 supported Pakistani DISCOs and their PITC bill endpoints.
 DISCO_URLS = {
     "fesco": "https://bill.pitc.com.pk/fescobill",
     "lesco": "https://bill.pitc.com.pk/lescobill",
@@ -34,6 +37,17 @@ DISCO_URLS = {
     "sepco": "https://bill.pitc.com.pk/sepcobill",
     "tesco": "https://bill.pitc.com.pk/tescobill",
 }
+
+SUPPORTED_DISCOS = frozenset(DISCO_URLS)
+
+
+def get_disco_url(disco: str | None) -> str:
+    """Return the PITC endpoint for a supported DISCO code, or raise ValueError."""
+    code = str(disco or "").strip().lower()
+    try:
+        return DISCO_URLS[code]
+    except KeyError:
+        raise ValueError(f"Unsupported DISCO: {disco}") from None
 
 # Backward compatibility ke liye
 FESCO_HOME = DISCO_URLS["fesco"]
@@ -114,16 +128,18 @@ def _has_captcha_form(soup: BeautifulSoup) -> bool:
 
 
 def _get_ocr_reader():
-    """Lazy ddddocr reader; None if ddddocr is missing or failed to load."""
+    """Lazy, thread-safe ddddocr reader; None if missing or failed to load."""
     global _ocr_reader
     if ddddocr is None:
         return None
     if _ocr_reader is None:
-        try:
-            _ocr_reader = ddddocr.DdddOcr(show_ad=False)
-        except Exception as e:  # pragma: no cover - runtime guard
-            logger.warning("ddddocr init failed: %s", e)
-            return None
+        with _ocr_lock:
+            if _ocr_reader is None:
+                try:
+                    _ocr_reader = ddddocr.DdddOcr(show_ad=False)
+                except Exception as e:  # pragma: no cover - runtime guard
+                    logger.warning("ddddocr init failed: %s", e)
+                    return None
     return _ocr_reader
 
 
@@ -162,7 +178,8 @@ def _solve_captcha(
         response.raise_for_status()
         if not response.content:
             return None
-        text = reader.classification(response.content)
+        with _ocr_lock:
+            text = reader.classification(response.content)
     except Exception as e:
         logger.warning("CAPTCHA OCR failed: %s", e)
         return None
@@ -237,8 +254,12 @@ def fetch_bill_html(ref_no: str, disco: str = "fesco") -> str:
         logger.info("[%s] Invalid reference format: %s", disco.upper(), mask_reference(ref_no))
         raise InvalidReferenceError("Reference number must be exactly 14 digits")
 
-    normalized_disco = disco.lower()
-    home_url = DISCO_URLS.get(normalized_disco, DISCO_URLS["fesco"])
+    normalized_disco = str(disco or "").strip().lower()
+    try:
+        home_url = get_disco_url(normalized_disco)
+    except ValueError as e:
+        logger.info("[%s] Unsupported DISCO requested for %s", normalized_disco.upper(), mask_reference(ref_no))
+        raise PitcClientError(str(e)) from e
     general_url = f"{home_url.rstrip('/')}/general"
 
     session = requests.Session()
@@ -860,11 +881,20 @@ def _parse_charges_textarea(soup: BeautifulSoup) -> dict:
 
 def parse_bill_html(html: str) -> dict | None:
     """
-    Bill HTML ko parse karke structured dict return karta hai.
-    Modern div layout aur table layout dono handle karta hai.
+    Parse bill HTML into a structured dict.
+    Handles both modern div layout and table layout.
+    Never raises on malformed or unexpected HTML.
     """
+    try:
+        return _parse_bill_html_safe(html)
+    except Exception as e:  # pragma: no cover - defensive parser guard
+        logger.warning("[PARSER] Could not parse bill HTML: %s", e)
+        return None
+
+
+def _parse_bill_html_safe(html: str) -> dict | None:
     if not html or not _looks_like_bill_html(html):
-        logger.info("[PARSER] Bill page nahi mila (search ya error page hai)")
+        logger.info("[PARSER] Bill page not found (search or error page)")
         return None
 
     soup = BeautifulSoup(html, "lxml")

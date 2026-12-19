@@ -1,6 +1,7 @@
+import logging
 import os
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 # Force deterministic test settings before the app modules load.
 os.environ["DATABASE_URL"] = "sqlite://"
@@ -27,7 +28,7 @@ from app.config import (
 )
 from app.data import MOCK_BILLS
 from app.main import STATIC_DIR, app, root, validate_inputs
-from app.models.search import SearchHistory
+from app.models.search import CachedBill, SearchHistory
 from app.schemas import BillRequest, EmailAlertRequest
 from app.services.alert_engine import calculate_slab_savings, get_units_stats
 
@@ -505,3 +506,132 @@ def test_ml_prediction_captures_pakistani_seasonal_pattern():
         "next_month_num",
         "next_month_name",
     } <= set(summer["prediction"])
+
+
+@pytest.mark.parametrize(
+    ("disco", "expected_url"),
+    [
+        ("fesco", "https://bill.pitc.com.pk/fescobill"),
+        ("lesco", "https://bill.pitc.com.pk/lescobill"),
+        ("gepco", "https://bill.pitc.com.pk/gepcobill"),
+        ("mepco", "https://bill.pitc.com.pk/mepcobill"),
+        ("iesco", "https://bill.pitc.com.pk/iescobill"),
+        ("pesco", "https://bill.pitc.com.pk/pescobill"),
+        ("hesco", "https://bill.pitc.com.pk/hescobill"),
+        ("sepco", "https://bill.pitc.com.pk/sepcobill"),
+        ("qesco", "https://bill.pitc.com.pk/qescobill"),
+        ("tesco", "https://bill.pitc.com.pk/tescobill"),
+    ],
+)
+def test_all_ten_disco_endpoints_are_mapped(disco, expected_url):
+    from app.services.fesco_client import (
+        DISCO_URLS,
+        SUPPORTED_DISCOS,
+        get_disco_url,
+    )
+
+    assert len(SUPPORTED_DISCOS) == 10
+    assert DISCO_URLS[disco] == expected_url
+    assert get_disco_url(disco) == expected_url
+    assert get_disco_url(f"  {disco.upper()}  ") == expected_url
+
+
+def test_unsupported_disco_is_rejected_safely():
+    from app.services.fesco_client import (
+        PitcClientError,
+        fetch_bill_html,
+        get_disco_url,
+    )
+
+    with pytest.raises(ValueError):
+        get_disco_url("unknown")
+    with pytest.raises(PitcClientError):
+        fetch_bill_html("12345678901234", disco="unknown")
+
+
+def test_parse_bill_html_never_raises_on_bad_input():
+    from app.services.fesco_client import parse_bill_html
+
+    assert parse_bill_html(None) is None
+    assert parse_bill_html("") is None
+    assert parse_bill_html("<html><body><div>broken") is None
+
+
+def test_cleanup_expired_records_prunes_cache_and_history():
+    db = database.SessionLocal()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    db.add_all(
+        [
+            CachedBill(
+                reference_no="11111111111111",
+                disco="fesco",
+                bill_data="{}",
+                fetched_at=now - timedelta(minutes=60),
+            ),
+            CachedBill(
+                reference_no="22222222222222",
+                disco="fesco",
+                bill_data="{}",
+                fetched_at=now,
+            ),
+        ]
+    )
+    for day in range(1, 6):
+        db.add(
+            SearchHistory(
+                reference_no=f"1234567890123{day}",
+                disco="fesco",
+                units=100 + day,
+                searched_at=now - timedelta(days=6 - day),
+            )
+        )
+    db.commit()
+    db.close()
+
+    result = database.cleanup_expired_records(
+        cache_ttl_minutes=10,
+        max_history_rows=2,
+    )
+
+    assert result == {"deleted_cached_bills": 1, "deleted_history_rows": 3}
+
+    db = database.SessionLocal()
+    try:
+        remaining_cache = db.query(CachedBill).all()
+        remaining_history = db.query(SearchHistory).order_by(SearchHistory.searched_at.asc()).all()
+        assert [row.reference_no for row in remaining_cache] == ["22222222222222"]
+        assert [row.reference_no for row in remaining_history] == [
+            "12345678901234",
+            "12345678901235",
+        ]
+    finally:
+        db.close()
+
+
+def test_global_exception_handler_masks_reference_and_hides_traceback(caplog):
+    from fastapi import APIRouter
+
+    temp_router = APIRouter()
+
+    @temp_router.get("/__test_unhandled/{ref_no}")
+    def _boom(ref_no: str):
+        raise RuntimeError(f"boom {ref_no}")
+
+    app.include_router(temp_router)
+    ref_no = "12345678901234"
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        with caplog.at_level(logging.ERROR):
+            response = client.get(f"/__test_unhandled/{ref_no}")
+    finally:
+        app.router.routes = [
+            route for route in app.router.routes
+            if not getattr(route, "path", "").startswith("/__test_unhandled")
+        ]
+
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Internal server error"}
+    assert ref_no not in response.text
+    assert "Traceback" not in response.text
+    assert "1234****34" in caplog.text
+    assert ref_no not in caplog.text

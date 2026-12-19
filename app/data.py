@@ -1,6 +1,7 @@
 from app.services.fesco_client import (
     PitcClientError,
     PitcParseError,
+    SUPPORTED_DISCOS,
     fetch_bill_html,
     parse_bill_html,
 )
@@ -82,6 +83,10 @@ def get_bill_by_reference(ref_no: str, disco: str = "fesco") -> dict | None:
     1. Live fetch try karo with disco parameter
     2. Fail ho to mock data se fallback
     """
+    disco = str(disco or "").strip().lower()
+    if disco not in SUPPORTED_DISCOS:
+        raise PitcClientError(f"Unsupported DISCO: {disco}")
+
     if settings.demo_mode:
         demo_bill = deepcopy(MOCK_BILLS[next(iter(MOCK_BILLS))])
         demo_bill.update({
@@ -107,7 +112,11 @@ def get_bill_by_reference(ref_no: str, disco: str = "fesco") -> dict | None:
         raise
 
     if html:
-        data = parse_bill_html(html)
+        try:
+            data = parse_bill_html(html)
+        except Exception as e:
+            print(f"[DATA] Parse error: {e}")
+            data = None
         if data:
             data["reading_date"] = _convert_date(data.get("reading_date"))
             data["disco"] = disco.upper()
